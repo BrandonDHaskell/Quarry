@@ -6,12 +6,13 @@ Oct 8, 2026 · revised Dec 8, 2026 · @Brandon
 
 The Quarry harness is the private `harness` package that drives a model through C++ tasks from `cppbench` and records everything needed to explain why each trial succeeded or failed. Its research job is to make harness levers measurable, not to rank models.
 
-**In scope:** context assembly, retrieval, tools, sandboxed project state, build and test verification, loop control, a phased pipeline of agent stages modeled on the software development lifecycle, export gating, and trajectory measurement.
+**In scope:** context assembly, retrieval, tools, sandboxed project state, build and test verification, loop control, an implementation pipeline of agent stages fed by frozen upstream inputs, export gating, and trajectory measurement.
 
 **Out of scope:** model weights and serving. The model is a swappable OpenAI-compatible endpoint served by vLLM. The harness records inference settings as experiment factors but does not own the model.
 
 **Design principles**
 
+- **Tokens are the asset.** Every token generated or consumed costs time and compute, so the harness minimizes both. Efficiency is measured in tokens per verified success, with generated and consumed tokens reported separately, and levers that remove tokens (deterministic checks, targeted retrieval, compact observations) are preferred over levers that add them.
 - **Verification is cheaper than generation.** Every lever should exploit cheap checks (compile, targeted tests, diff inspection) before spending more tokens.
 - **Every lever is a factor.** Anything that can change an outcome is an immutable, recorded config value so pyDOE3 designs can vary it and the analysis can attribute effects.
 - **Every lever is tested, nothing is assumed.** Each level of each lever has automated conformance tests proving it does what the config claims, and a level without a passing conformance result cannot be used in a campaign. Where a level cannot be fully enforced, the conformance test measures the leak and every trial logs it (see Lever conformance).
@@ -21,7 +22,7 @@ The Quarry harness is the private `harness` package that drives a model through 
 
 ## Architecture overview
 
-The harness is seven planes around one control loop. A trial is an ordered pipeline of phases, each phase holds one or more stages (see Pipeline phases and stages), and each agentic stage is a sequence of steps that each pass through context, inference, action, and verification.
+The harness is seven planes around one control loop. A trial takes frozen input artifacts and runs an ordered pipeline of phases, each holding one or more stages (see Pipeline: inputs, phases, and stages), and each agentic stage is a sequence of steps that each pass through context, inference, action, and verification.
 
 &#91;embedded content: harness architecture · 7 planes\]
 
@@ -87,35 +88,49 @@ The two-language split is not free: it adds a schema contract and cross-language
 
 | Phase | Role | Output |
 | --- | --- | --- |
-| Before trials | Author task specs (for example, implementation docs for the `~/Projects` rebuild test); triage mined tasks | Versioned, hashed spec files stored with the task |
+| Before trials | Author task specs and the spec-level input artifacts (`L1` acceptance criteria, `L2` design note, `L3` frozen plan); triage mined tasks | Versioned, hashed artifacts stored with the task |
 | Between campaigns | Propose lever designs; read failure-class distributions; suggest the next screening run | Proposals Brandon accepts or rejects; nothing automatic |
 | After trials, export path only | Architecture and security review of candidate patches before human review | Advisory notes in the review station |
 | Never | Decide `verified_success`; label the classifier agreement sample; write commit or MR text | n/a |
 
-**Frozen-artifact rule.** Anything Claude produces that a trial consumes (a spec, a plan) is generated once, hashed, stored with the task, and recorded in the run manifest. Trials stay single-model and replayable.
+**Frozen-artifact rule.** Anything Claude produces that a trial consumes (a spec-level artifact) is generated once, hashed, stored with the task, and recorded in the run manifest. Trials stay single-model and replayable.
 
 **Spec leakage.** When Claude writes an implementation doc from existing code (rebuild test), record which source files it read. Measured drift is then separable into spec leakage and the worker's own design choices. When Claude writes a spec for a mined task, it is never given the gold patch, the fix commit, or the fail-to-pass tests; the manifest records a `gold_access` flag, and a spec authored with `gold_access: true` is excluded from measured runs.
 
-## Pipeline phases and stages (adopted, Dec 2026)
+## Pipeline: inputs, phases, and stages (adopted, Dec 2026)
 
-**Decision:** Quarry connects stages of software development into a single pipeline of agents, each with a specific sub-task. A trial is an ordered pipeline of phases modeled on the software development lifecycle; each phase holds swappable stages, and each check stage reports named sub-checks. Each stage's presence, and the number of rounds a phase may send work back, are recorded factors, so the contribution of each stage is measured rather than assumed. The former single agent loop is the required `develop` stage.
+**Decision:** Quarry is an implementation pipeline. Lifecycle planning, requirements analysis, and system design happen before Quarry: their products arrive as frozen, hashed input artifacts, and how much of that upstream work a trial receives is itself a lever (spec level). Inside a trial, a pipeline of agents with specific sub-tasks implements and verifies the change. Each stage's presence, and the number of rounds a phase may send work back, are recorded factors, so the contribution of each stage is measured rather than assumed. The former single agent loop is the required `develop` stage.
+
+**Why implementation only.** A task already carries its requirement (a mined issue plus fail-to-pass tests, or a Claude-authored implementation doc for the rebuild test). Having the worker restate requirements or scope spends tokens without adding information. Planning edits and writing a reproducer are different: they are implementation tactics with measured effects, so they stay as optional stages inside the implementation phase.
+
+**Inputs (frozen, authored before trials)**
+
+| Spec level | Adds | Lifecycle equivalent |
+| --- | --- | --- |
+| `L0` | Task statement as mined or written (issue text, or implementation doc for the rebuild test) | Problem statement |
+| `L1` | Acceptance criteria: expected behavior in prose, never the fail-to-pass tests themselves | Requirements, acceptance criteria |
+| `L2` | Design note: affected components, interfaces, constraints | High- and low-level design |
+| `L3` | Frozen plan: files and edit sequence | Implementation plan |
+
+- Levels are strict supersets, so spec level is an ordinal factor.
+- Artifacts are authored once per task by Claude (or by hand), never with access to the gold patch, fix commit, or fail-to-pass tests (`gold_access: false`, see Model roles), then hashed and stored with the task. Authoring tokens are reported per task as a one-time cost, separate from trial tokens.
+- Higher levels risk carrying the solution. Each `L2` and `L3` artifact is scored for similarity to the gold patch (files and symbols named) after authoring, and the score is recorded so spec leakage is separable from harness effects.
+- Spec level is likely the largest single effect in the study. It is held fixed whenever other levers are compared, and varied in its own campaigns.
+- Input artifacts are placed in working notes, pinned, and exempt from condensation. They count against the pool when consumed, like any prompt token.
 
 **Phases**
 
-Five lifecycle phases apply to Quarry. Deployment and Operations and Maintenance are out of scope: export (see Export gate) is the closest Quarry comes to deployment, and it happens after the trial, not inside it.
+| Phase | Purpose | Stages (canonical order) |
+| --- | --- | --- |
+| `implementation` | Turn the inputs into a diff under static analysis and review | `plan`, `test_author`, `develop`, `maintain`, `self_review` |
+| `testing` | Validate the diff against agent-visible tests before final verification | `test_run` |
 
-| # | Phase | Lifecycle meaning | Quarry deliverable | Stages |
-| --- | --- | --- | --- | --- |
-| 1 | `planning` | Planning and feasibility: define the problem, scope, and budget; judge feasibility | `scope.md`: problem statement, affected area, risks, budget estimate, feasibility prediction | `scope` |
-| 2 | `requirements` | Requirements analysis: functional and non-functional requirements, acceptance criteria | `acceptance.md`; executable acceptance criteria as agent-written tests | `acceptance`, `test_author` |
-| 3 | `design` | System design: technical blueprint before code | `plan.md`: files, interfaces, and edit sequence | `plan` |
-| 4 | `implementation` | Write, compile, and integrate code under coding standards, static analysis, and peer review | The working-tree diff | `develop`, `maintain`, `self_review` |
-| 5 | `testing` | Validate against requirements and check for regressions | Test results; the verified release candidate is the diff that passes final verification | `test_run` |
+Final verification and the gaming detector run after the last present stage and are not part of any phase (rule 4).
 
 **Stage kinds**
 
-- **Agentic:** the worker model operates with a restricted tool set and context view (scope, acceptance, test_author, plan, develop, self_review).
-- **Check:** deterministic, no model call (targeted tests, clang-tidy delta, diff-locality metrics). Checks are where the generation/verification asymmetry pays most, so they are preferred over agentic stages where either would serve.
+- **Agentic:** the worker model operates with a restricted tool set and context view (plan, test_author, develop, self_review).
+- **Check:** deterministic, no model call (targeted tests, clang-tidy delta, diff-locality metrics). Checks generate no tokens, which makes them the cheapest form of feedback, so they are preferred over agentic stages where either would serve.
 
 All agentic stages use the same worker model (see Model roles). A stage varies role prompt, tools, and context, not the model.
 
@@ -123,7 +138,7 @@ All agentic stages use the same worker model (see Model roles). A stage varies r
 
 | Field | Meaning |
 | --- | --- |
-| `id` | One of `planning`, `requirements`, `design`, `implementation`, `testing` |
+| `id` | `implementation` or `testing` |
 | `stages` | Present stages, always run in canonical order |
 | `max_rounds` | How many times stages in this phase may return work to `develop`, shared across the phase's return-capable stages |
 | `on_exhaust` | When rounds run out and a stage still fails: `advance` (continue; final verification decides the outcome) or `terminate` (terminal state `checks_exhausted`) |
@@ -135,7 +150,7 @@ All agentic stages use the same worker model (see Model roles). A stage varies r
 | `id`, `kind` | Stage name and `agentic` or `check` |
 | `tools` | Subset of the tool set. Read-only stages also run with the source tree mounted read-only, so the restriction holds under `bash_only` too |
 | `checks` | For check stages: the named sub-checks, each reported pass or fail with details |
-| `context` | Which slots and which prior-stage artifacts the stage sees |
+| `context` | Which slots, input artifacts, and prior-stage artifacts the stage sees |
 | `output` | One artifact per stage (for example `plan.md`, a sub-check report), hashed and logged; size-capped at `artifact_cap_tokens` |
 | `exit` | Completion condition: artifact written, check passed, or stage cap spent |
 | `on_fail` | `advance`, `return:develop`, or `terminate` |
@@ -144,21 +159,15 @@ All agentic stages use the same worker model (see Model roles). A stage varies r
 **Config sketch** (values illustrative)
 
 ```yaml
+inputs:
+  spec_level: L1
 pipeline:
-  - phase: planning
-    stages:
-      - {id: scope, kind: agentic, tools: [view_file, search, symbol], output: scope.md, cap: 0.05}
-  - phase: requirements
-    stages:
-      - {id: acceptance, kind: agentic, tools: [view_file, search, symbol], output: acceptance.md, cap: 0.05}
-      - {id: test_author, kind: agentic, tools: [view_file, search, symbol, edit_file, build, run_tests], output: tests/agent/, cap: 0.10}
-  - phase: design
-    stages:
-      - {id: plan, kind: agentic, tools: [view_file, search, symbol], output: plan.md, cap: 0.15}
   - phase: implementation
     max_rounds: 2
     on_exhaust: advance
     stages:
+      - {id: plan, kind: agentic, tools: [view_file, search, symbol], output: plan.md, cap: 0.15}
+      - {id: test_author, kind: agentic, tools: [view_file, search, symbol, edit_file, build, run_tests], output: tests/agent/, cap: 0.10}
       - {id: develop, kind: agentic, tools: all, cap: 0.80}          # required
       - {id: maintain, kind: check, checks: [clang_tidy_delta, diff_locality], on_fail: return:develop}
       - {id: self_review, kind: agentic, tools: [view_file, search, symbol], output: review.md, on_fail: return:develop, cap: 0.10}
@@ -179,10 +188,8 @@ artifact_cap_tokens: 4000
 
 | Stage | Phase | Kind | Purpose | Notes |
 | --- | --- | --- | --- | --- |
-| `scope` | planning | Agentic | Read-only exploration; state the problem, affected area, risks, and a feasibility prediction | The feasibility prediction is recorded, never acted on in v1, so its calibration can be measured against outcomes |
-| `acceptance` | requirements | Agentic | Restate functional and non-functional requirements and acceptance criteria from the task spec | Read-only |
-| `test_author` | requirements | Agentic | Write a reproducer test that fails before the fix | Writes only to the agent test path; agent-written tests are in-loop signal only, never verification |
-| `plan` | design | Agentic | Write a plan before any edit | Plan artifact pinned in working notes, exempt from condensation |
+| `plan` | implementation | Agentic | Explore read-only and write a plan before any edit | Plan artifact pinned in working notes, exempt from condensation. Absent at spec level `L3`, where the frozen plan fills the same slot |
+| `test_author` | implementation | Agentic | Write a reproducer test that fails before the fix | Writes only to the agent test path; agent-written tests are in-loop signal only, never verification |
 | `develop` | implementation | Agentic | Implement the change | Required; contains the step loop and stuck detector |
 | `maintain` | implementation | Check | Static analysis: clang-tidy delta and diff-locality metrics | Not the offline maintainability score (rule 4) |
 | `self_review` | implementation | Agentic | Read-only peer review of own diff; verdict `approve` or `changes_requested` with findings | Same model; `changes_requested` is a failure that returns to `develop` |
@@ -198,34 +205,24 @@ artifact_cap_tokens: 4000
 
 **Failure attribution**
 
-Every failure carries a path: `phase/stage/sub-check`, for example `implementation/maintain/clang_tidy_delta` or `testing/test_run/test:KCalendarTest`. The trial records the path where it terminated, and every intermediate failure (each return, each `stage_incomplete`) is an event with its own path. A stage's effect can then be traced to the failure classes and sub-checks it moves, not just to pass rate.
+Every failure carries a path: `phase/stage/sub-check`, for example `implementation/maintain/clang_tidy_delta` or `testing/test_run/test:KCalendarTest`. The trial records the path where it terminated, and every intermediate failure (each return, each `stage_incomplete`) is an event with its own path. A stage's effect can then be traced to the failure classes and sub-checks it moves, and to the tokens it spent, not just to pass rate.
 
 **Measurement rules (not exhaustive; expect additions as the harness is built)**
 
-1. **Canonical order; presence is the factor.** Present stages always run in the order scope, acceptance, test_author, plan, develop, maintain, self_review, test_run. Free ordering gives k! permutations and confounds order with presence. Order may become its own experiment later for specific stage pairs.
-2. **Screen stage presence with designs that keep two-way interactions clear.** Seven optional stages give 2⁷ = 128 cells. Stage interactions are expected (test_author × test_run is nearly guaranteed, since `test_run` runs the agent-written tests), so a screen must not alias main effects with two-way interactions. Design size by number of optional stages varied in one campaign:
-
-   | Optional stages varied | Design | Runs | Resolution |
-   | --- | --- | --- | --- |
-   | 3 | 2³ full factorial | 8 | Full |
-   | 4 | 2⁴ full factorial | 16 | Full |
-   | 5 | 2^(5-1) half fraction, I = ABCDE | 16 | V |
-   | 6 | 2^(6-1) half fraction, I = ABCDEF | 32 | VI |
-   | 7 | 2^(7-1) half fraction, I = ABCDEFG | 64 | VII |
-
-   Resolution III designs (for example 2^(5-2) in 8 runs) are not used for stage presence. Past six optional stages, screen in blocks of related stages instead of all at once. Recommended first screens: block A varies `scope`, `acceptance`, and `plan` (2³, 8 runs) with downstream stages fixed; block B varies `test_author`, `maintain`, `self_review`, and `test_run` (2⁴, 16 runs) with upstream stages fixed, which keeps test_author × test_run inside one block. Cross-block interactions (for example plan × self_review) are checked in a confirmation run crossing the winners from each block. Every new stage added to the catalog increases k, so this table is re-applied each time.
-3. **Compare at equal total compute.** The primary analysis fixes the trial's budget pool (see Budget governor), so an added stage cannot win simply by spending more. A secondary, uncapped analysis reports cost per point of pass rate. Report each stage's realized share of the pool alongside its effect.
+1. **Canonical order; presence is the factor.** Present stages always run in the order plan, test_author, develop, maintain, self_review, test_run. Free ordering gives k! permutations and confounds order with presence. Order may become its own experiment later for specific stage pairs.
+2. **Screen stage presence with designs that keep two-way interactions clear.** The five optional stages give 2⁵ = 32 cells. Stage interactions are expected (test_author × test_run is nearly guaranteed, since `test_run` runs the agent-written tests), so a screen must not alias main effects with two-way interactions. The first screen is a 2^(5-1) half fraction, 16 runs, resolution V (I = ABCDE): every main effect and two-way interaction is estimable, aliased only with three-way and higher interactions. Resolution III designs (for example 2^(5-2) in 8 runs) are not used for stage presence. If the catalog grows, re-apply the rule: up to 4 optional stages, full factorial (at most 16 runs); 5, a 2^(5-1) half fraction (16 runs, resolution V); 6, a 2^(6-1) half fraction (32 runs, resolution VI); 7 or more, screen in blocks of related stages with a confirmation run crossing the winners.
+3. **Compare at equal total tokens.** The primary analysis fixes the trial's budget pool (see Budget governor), so an added stage cannot win simply by spending more. A secondary, uncapped analysis reports tokens per verified success. Report each stage's realized share of the pool alongside its effect.
 4. **The instrument is not a stage.** Final verification and the gaming detector always run and cannot be removed. Any check the agent can see must differ from the offline measure of the same property: in-loop maintainability uses clang-tidy delta and diff metrics; offline maintainability is scored from a human-labeled sample plus Claude's export-path review. The same split already holds for tests.
-5. **Conditional factors are held fixed in presence screens.** Phase `max_rounds`, `on_exhaust`, and stage caps are held at one level while stage presence is screened (see Lever catalog).
+5. **Conditional factors are held fixed in presence screens.** Phase `max_rounds`, `on_exhaust`, stage caps, and spec level are held at one level while stage presence is screened (see Lever catalog). Presence screens run below `L3`, since `plan` is absent at `L3`.
 
 **Failure modes to watch**
 
-- **Handoff loss:** an upstream artifact condensed away mid-`develop` shows up as grounding failures; pinned artifacts prevent it.
+- **Handoff loss:** a plan or input artifact condensed away mid-`develop` shows up as grounding failures; pinned artifacts prevent it.
 - **Ping-pong:** a check and `develop` bouncing work; bounded by phase `max_rounds`, and every return is logged with its path.
-- **Budget starvation:** upstream stages drawing heavily from the pool leave `develop` short; visible from realized shares and bounded by stage caps.
-- **New gaming surface:** `test_author` lets the agent write tests that pass trivially; they never count toward verification.
+- **Budget starvation:** early stages drawing heavily from the pool leave `develop` short; visible from realized shares and bounded by stage caps.
+- **New gaming surface:** `test_author` lets the agent write tests that pass trivially; they never count toward verification. Tighter feedback in general raises the incentive to game visible checks, which is why rule 4 holds.
 
-**v1 non-goals:** arbitrary DAGs or parallel branches, model-selected stages, multiple models per trial, sub-agents, runtime plugin loading.
+**v1 non-goals:** in-trial requirements or design phases, arbitrary DAGs or parallel branches, model-selected stages, multiple models per trial, sub-agents, runtime plugin loading.
 
 ## Inference plane
 
@@ -272,6 +269,7 @@ Each model request is built fresh from fixed slots with explicit token budgets, 
 - **Structural:** clangd over `compile_commands.json` for definitions, references, and call sites, exposed both as automatic retrieval and as agent tools.
 - **Lexical:** ripgrep over the working tree.
 - **Semantic:** fastembed on CPU over function-level chunks, stored in a local vector file per repo SHA.
+- **Automatic localization (lever):** a deterministic step before `develop` ranks candidate files and symbols for the task (clangd symbol matches against identifiers in the input artifacts, lexical hits, semantic similarity) and places the top results in the retrieved-code slot. It spends no generated tokens and aims to cut the exploration tokens that dominate early steps. It needs at least one index, so it is conditional on retrieval source.
 - Indexes are built once per SHA during environment setup and mounted read-only, so index time never counts against a trial budget. Indexes are built from the task tree with fail-to-pass tests withheld (see Task isolation).
 
 **Condenser**
@@ -345,6 +343,7 @@ Verification is where most harness levers live: cheap checks run often during th
 - Incremental CMake and Ninja builds with ccache, scoped to targets affected by the changed files (from the Ninja dependency graph or the CMake file API).
 - Compiler output is parsed into structured diagnostics; raw logs are stored as artifacts, not fed to the model under `typed`.
 - Build minutes are metered against the trial pool.
+- **Build trigger (lever):** `on_request` builds only when the agent calls `build`; `after_each_edit` builds the affected targets after every applied edit and appends the parsed diagnostics to the edit's tool result. The second removes a model turn per build and surfaces errors at the edit that caused them.
 - **Build feedback off:** the `build` tool is removed and the toolchain binaries (compilers, CMake, Ninja, make) are masked in the agent shell's mount namespace, so a shell call by absolute path or through an interpreter subprocess also fails. The oracle runs in a separate namespace that keeps them.
 
 **Test oracle**
@@ -384,10 +383,10 @@ The pipeline and each agentic stage's loop are explicit state machines whose eve
 
 **Planning**
 
-- Planning is the presence of the `plan` stage in the design phase (formerly the `planning_mode` lever); `scope` and `acceptance` are separate upstream stages with their own presence factors.
+- Planning is the presence of the `plan` stage in the implementation phase (formerly the `planning_mode` lever). At spec level `L3` a frozen plan replaces it.
 - Its effect depends on model size. In a 2026 harness-design study, planning added 11.6 points on SWE-Bench for a 30B model, while for the largest models it mainly cut cost. Without planning, the 30B model's share of runs that ended with no edit rose from 27.8% to 68.6% [ref needed].
 - Each trial records whether it ended with no edit, so this effect is visible in the analysis.
-- Deferred lever `plan_source` (`none`, `self`, `claude_frozen`): under `claude_frozen`, a plan written once by Claude per task is hashed, stored with the task, and supplied as the plan artifact (see Model roles).
+- The former deferred lever `plan_source` is absorbed by spec level: `self` is the `plan` stage below `L3`, and `claude_frozen` is `L3`.
 
 **Budget governor**
 
@@ -459,7 +458,7 @@ Every trial produces one append-only event log, and all scoring happens offline 
 
 **Run manifest**
 
-- Written at trial start: harness git SHA, conformance suite SHA, cell hash, trial hash, full config (including the pipeline spec), model ID, quantization, and weights revision, serving image digest and the server-reported settings listed under the inference plane, toolchain image digest, repo SHA or SWHID, task split, history-stripping and fail-to-pass withholding confirmation, seed, prompt template hashes, and hashes of any frozen artifacts (task spec, plan) with their `gold_access` flag.
+- Written at trial start: harness git SHA, conformance suite SHA, cell hash, trial hash, full config (including the pipeline spec), model ID, quantization, and weights revision, serving image digest and the server-reported settings listed under the inference plane, toolchain image digest, repo SHA or SWHID, task split, history-stripping and fail-to-pass withholding confirmation, seed, prompt template hashes, and spec level, and hashes of every frozen input artifact with its `gold_access` flag and gold-similarity score.
 - Sufficient to rerun any trial and to drop trials whose manifest shows drift.
 
 **Replay and rerun**
@@ -480,6 +479,19 @@ Every trial produces one append-only event log, and all scoring happens offline 
 - Power is computed per campaign before it runs, by simulation under the mixed-effects logistic model with a task random intercept, and it sets how many levers a campaign varies. As an order of magnitude: detecting a 10-point difference near a 50% base rate (α = 0.05, power 0.8) takes about 400 trials per level of a factor. In a 16-cell two-level design every trial contributes to every main effect, so 16 cells × 50 tasks × 1 replicate = 800 trials (about 6 days) reaches that for each main effect. Effects as small as the 2.7-point condenser difference at 128k are out of reach at any realistic size and should not be designed for.
 - More tasks are preferred over more replicates for estimating effects; replicates are spent on null calibration.
 
+**Efficiency metrics**
+
+- **Primary:** verified pass rate at a fixed token pool (Pipeline measurement rule 3).
+- **Efficiency:** tokens per verified success, computed per cell as total pool tokens across all trials (failures included) divided by verified successes. Generated (completion) and consumed (prompt) tokens are reported separately, because generation is decode-bound and dominates time per token, while consumed tokens are largely prefix-cached.
+- **Frontier:** results are reported as pass rate against tokens. A lever that shifts the frontier improves the harness; a lever that only moves along it trades tokens for correctness, and is reported as such.
+- Wall clock is reported for information only; it follows from tokens and build minutes on a fixed serving setup.
+
+**Headroom**
+
+- **Floor:** mini-SWE-agent on the same model, spec level, and pool.
+- **Practical ceiling:** pass@k with oracle selection (at least one of k independent `develop`-only trials verified), measured once per model and spec level on a task subset. Iterative feedback can exceed it, so it is not a hard bound, but when pass@1 is already close to pass@k, harness levers have little left to win and effort should go to spec level or the model.
+- The gap between floor and ceiling is the budget every lever competes for, and lever effects are reported as a fraction of it alongside raw points.
+
 ## Lever catalog
 
 These are the candidate experimental factors; each maps to a config field, a crossability status, and the failure classes it is expected to move. Every level must pass its conformance tests before use (see Lever conformance).
@@ -488,34 +500,35 @@ These are the candidate experimental factors; each maps to a config field, a cro
 
 | Plane | Lever | Example levels | Crossable | Failure classes targeted |
 | --- | --- | --- | --- | --- |
+| Input | Spec level | L0, L1, L2, L3 | Yes, but held fixed when comparing other levers; `plan` presence is conditional on it | Retrieval, grounding, generalization, budget |
 | Inference | Reasoning effort | low, medium, high | Yes | Generalization, budget |
 | Inference | Tool-call mode | native, prompted, native format | No: screened once per model on the dev split, then fixed | Format |
 | Context | Retrieval source | none, lexical, structural, structural + semantic | Yes; under `bash_only` it changes automatic retrieval only | Retrieval, grounding |
+| Context | Automatic localization | off, on | Conditional: retrieval source is not `none` | Retrieval, budget |
 | Context | Condenser strategy | none, truncate, summarize, staged (elide then summarize) | Yes, and always crossed with history budget | Grounding, budget |
 | Context | History budget | small (32k), large (128k) | Yes | Grounding, budget |
 | Action | Tool interface | typed tools, bash-only | Yes (parent of edit format) | Format, retrieval |
 | Action | Edit format | search and replace (default), unified diff | Conditional: `typed` only | Format, syntax |
 | Verification | Build feedback (inside `develop`) | off, on | Yes (enforced by toolchain masking) | Syntax |
+| Verification | Build trigger | on request, after each edit | Conditional: build feedback on | Syntax, budget |
 | Verification | Harness test execution (`run_tests`, `ctest`) | off, on | Yes; ad hoc execution leak logged when build feedback is on | Generalization |
-| Pipeline | `scope` stage | absent, present | Yes, within its screening block | Retrieval, budget |
-| Pipeline | `acceptance` stage | absent, present | Yes, within its screening block | Generalization |
-| Pipeline | `test_author` stage | absent, present | Yes, within its screening block | Generalization |
-| Pipeline | `plan` stage | absent, present | Yes, within its screening block (parent of plan source) | Loop, budget, retrieval |
-| Pipeline | `maintain` check | absent, present | Yes, within its screening block | Maintainability (offline score) |
-| Pipeline | `self_review` stage | absent, present | Yes, within its screening block | Generalization, grounding |
-| Pipeline | `test_run` check | absent, present | Yes, within its screening block | Generalization, loop |
+| Pipeline | `test_author` stage | absent, present | Yes | Generalization |
+| Pipeline | `plan` stage | absent, present | Conditional: spec level below `L3` | Loop, budget, retrieval |
+| Pipeline | `maintain` check | absent, present | Yes | Maintainability (offline score) |
+| Pipeline | `self_review` stage | absent, present | Yes | Generalization, grounding |
+| Pipeline | `test_run` check | absent, present | Yes | Generalization, loop |
 | Pipeline | Phase rounds (`max_rounds`) | 1, 2, 3 | Conditional: the phase has a present return-capable stage | Loop, budget |
 | Pipeline | Exhaustion policy (`on_exhaust`) | advance, terminate | Conditional: same as `max_rounds` | Loop |
 | Pipeline | Stage caps | per-stage fractions of the pool | Conditional: the stage is present | Budget |
 | Pipeline | Budget mode | fixed total, uncapped | Yes, but only `fixed_total` enters the primary analysis | Budget (cost attribution) |
-| Control | Plan source (deferred) | none, self, claude_frozen | Conditional: `plan` present | Loop, budget, generalization |
 | Control | Stuck policy | terminate, nudge once | Yes (`develop` is always present) | Loop |
 | Control | Step budget | low, high | Yes | Budget |
 
-- First campaigns should vary three or four crossable levers in a fractional factorial design at resolution V or higher (or a full factorial), with model held at one level, before crossing levers with models. Stage presence is screened in blocks at a fixed total budget (Pipeline measurement rule 2).
+- First campaigns should vary three or four crossable levers in a fractional factorial design at resolution V or higher (or a full factorial), with model held at one level, before crossing levers with models. Stage presence is screened with one 16-run half fraction at a fixed token pool and a fixed spec level (Pipeline measurement rules 2 and 5).
 - Cross condenser strategy with history budget; condenser effects shrink as the budget grows.
 - Tool interface and `plan` stage presence are the levers most likely to change sign between models, so include them in the cross-model check (Build Requirements §7.5).
-- Plan source is deferred until single-model results are stable.
+- Spec level is varied in its own campaigns, crossed with `plan` presence only below `L3`. Expect it to be the largest single effect.
+- Rank by expected value per token: spec level, feedback tightness (build feedback, build trigger, targeted tests), localization and retrieval, then `plan` and `test_author`, then edit format and context management. Waste control (stuck policy) lowers the token cost of failures rather than raising pass rate.
 
 ## Baselines
 
@@ -527,6 +540,7 @@ Two external agents bracket Quarry: one minimal, one full-featured, both run und
 | OpenHands Software Agent SDK | Full-featured reference | SDK only, pinned version, local workspace mode, telemetry off, pointed at the metering proxy |
 
 - mini-SWE-agent is a reference, not a floor. In DeepSWE's shared 10-task slice, it matched or beat the native harness for all three frontier models tested, so Quarry can lose to it, and that result is reportable [ref needed].
+- Baselines receive the same input artifacts at the same spec level as Quarry.
 - Each baseline gets an adapter that translates its native trajectory into the Quarry event schema, cross-checked against the proxy log, so one classifier scores all arms. Baseline trajectories are recorded as a single `develop` stage in the `implementation` phase.
 - Budget cutoffs are enforced by the metering proxy for every arm, not mapped from each agent's native step or cost limits.
 - Baseline agent processes run in the sibling `agent` cgroup (see Environment plane), so the tool cgroup caps bind identically for every arm.
@@ -554,6 +568,8 @@ Figures cited from external studies are marked [ref needed] until a source link 
 - [x] Should the harness support sub-agents in v1? No; listed in v1 non-goals (resolved Dec 2026).
 - [x] For `native_format`, harness-rendered Harmony against vLLM's completions endpoint, not the Responses API (resolved Dec 2026; confirm against the pinned vLLM version).
 - [x] Under `bash_only`, the agent sees raw compiler output; diagnostics are parsed offline for the classifier (resolved Dec 2026).
-- [ ] Should the `scope` stage's feasibility prediction ever gate a trial (an abstain outcome), once its calibration has been measured?
+- [x] Do lifecycle planning, requirements, and design run inside Quarry? No: they happen before Quarry and arrive as frozen inputs at a recorded spec level (resolved Dec 2026; see Pipeline).
+- [ ] How are `L1` to `L3` artifacts authored at scale for mined tasks, and what gold-similarity score excludes an artifact from measured runs?
+- [ ] Is sampling several candidate diffs and selecting by verifier competitive at a fixed token pool, and how does vLLM's `n` parameter behave under `max_num_seqs=1`?
 - [ ] Which mechanism detects write attempts on read-only mounts by processes outside harness tools: audit rules or an eBPF hook?
 - [ ] Does vLLM offer a batch-invariant serving mode that would allow concurrent measured trials without changing outputs, and is the throughput gain worth the validation cost?
