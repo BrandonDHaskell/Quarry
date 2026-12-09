@@ -131,10 +131,48 @@ The two-language split is not free: it adds a schema contract and cross-language
 
 **Authoring pipelines**
 
-- **Symbol extraction for all gates** uses the clang AST over the task's `compile_commands.json` (Tree-sitter handles C++ macros and templates poorly). It lists, from the gold patch and gold tests: new private helpers, internal variables, test function, fixture, and mock names, and assertion literals.
-- **`L1` (test-to-spec synthesis):** input is the task statement, pre-patch code context, and the gold tests; the gold patch is withheld. The author translates assertions into observable behavioral invariants (input and output contracts, state transitions, edge cases, error conditions). Test function, fixture, and mock names and assertion syntax are banned. Expected values are allowed where they are observable behavior, since a precise invariant often is the literal; lexical metrics (ROUGE-L, token Jaccard) are recorded as diagnostics, not used as the gate, because they catch quoting but not paraphrase.
-  - **Sufficiency check:** a validator (Claude) checks that each hidden assertion is implied by the prose (underspecified) and that the prose does not dictate internal architecture (overspecified). Failures are regenerated; assertions still unimplied after regeneration are recorded per task as `spec_gap`. Regeneration is capped at two rounds, because iterating with the tests in view tunes the prose toward them.
-  - The validator's verdicts are checked against a human-labeled sample with the same pre-registered threshold as the classifier (κ ≥ 0.7) before `L1` artifacts are used in measured runs.
+- **L1 boundary: observable behavior versus test leakage.** A requirement may appear in `L1` if it is derivable from the public contract and the problem domain; it may not if it is an artifact of how the tests were written.
+
+  | Category | Allowed in `L1` | Blocked in `L1` |
+  | --- | --- | --- |
+  | Symbols and signatures | Public API names (pre-existing, or new public API the task introduces, since the hidden tests call it), exported types, CLI flags, exit codes, documented error codes and enums, wire or schema field names visible in public headers | Private or internal function names, anonymous-namespace helpers, `private:` members, private headers and d-pointer classes, internal file paths, test fixture and mock names |
+  | Invariants and edge cases | Behavioral rules and boundary conditions (for example "returns `std::errc::invalid_argument` on empty input") | Internal call counts or mock sequencing, unless callbacks are part of the public contract |
+  | Values and examples | Domain-meaningful values (HTTP 429, NaN, `INT64_MAX`) and at most one illustrative input and output example where needed to fix format or units | Verbatim test payloads, arbitrary constants and fixed seeds, input and output tables that mirror the fail-to-pass assertions one to one |
+
+- **Symbol gate.** Runs inside the harness with full access (the author stays patch-blind) over three snapshots: pre-patch public headers (H_pre), the gold patch (P_gold), and the gold tests (T_gold). Declarations come from the clang AST over the task's `compile_commands.json` (Tree-sitter handles C++ macros and templates poorly); macros come from the clang preprocessing record, since the AST does not record them as declarations.
+
+  | Origin | Classification | Gate action |
+  | --- | --- | --- |
+  | Public headers in H_pre: `public:` and `protected:` declarations (protected members are subclassing API in Qt and KDE), enums, constants | Pre-existing public contract | Allow; seeds the public symbol set and the literal allowlist |
+  | Declarations and macros added to public headers by P_gold, outside private namespaces, private paths, and `private:` blocks | New public API introduced by the task | Allow |
+  | `private:` members, private paths, private namespaces, `*Private` d-pointer classes, symbols added in P_gold source files or anonymous namespaces | Private implementation | Hard fail on match, unless the name also resolves to the public set |
+  | Declared in T_gold: fixtures, mocks, test-only helpers | Test-harness symbol | Hard fail on match |
+  | Non-trivial string or numeric literals in T_gold absent from public headers and the allowlist (universal values such as 0, 1, -1, `true`, `nullptr`, `""` are exempt) | Possible fixture constant | Flag for the validator; never an automatic failure |
+
+- **Matching prose to symbols.** Only identifier-shaped spans are checked (code-formatted, CamelCase, snake_case, or `::`-qualified), so ordinary English words never match. Each span is resolved against the clang symbol table by qualified suffix (`DoSave` and `SfxViewFrame::DoSave` both resolve), and is allowed if any candidate with that suffix is in the public set. A fully qualified private name (`FooPrivate::parse`) resolves only to the private symbol and fails.
+- **Public API is defined per repo, from install rules and export macros**, not from namespace conventions alone:
+
+  ```yaml
+  repo_ast_config:
+    kde_frameworks:
+      public_headers_from: install_staging        # headers installed by CMake install() rules
+      private_path_patterns: ["**/*_p.h", "**/*_p.hpp"]
+      private_namespaces: [detail, internal, QtPrivate]
+      export_macros: ["*_EXPORT", Q_DECL_EXPORT]
+      export_macro_exclude: ["*_NO_EXPORT"]      # generate_export_header emits both
+    libreoffice:
+      public_headers_from: glob
+      public_header_globs: ["include/**", "<UNO IDL generated headers>"]
+      private_path_patterns: ["**/inc/**"]
+      private_namespaces: [detail, internal]
+      export_macros: ["*_DLLPUBLIC", SAL_DLLPUBLIC_EXPORT]
+  ```
+
+  For CMake repos, `install_staging` means a real `cmake --install` into a staging prefix (CMake has no dry-run install), done once for the pre-patch tree in the static layer and once for the gold-patched tree, so generated public headers (`*_export.h`) are included and new public headers are visible. LibreOffice builds with gbuild, not CMake, so it uses explicit globs that include the UNO IDL generated headers; its glob list is verified against a sample of tasks before use (see Open questions).
+- **`L1` (test-to-spec synthesis):** input is the task statement, pre-patch code context, and the gold tests; the gold patch is withheld. The author translates assertions into observable behavioral invariants (input and output contracts, state transitions, edge cases, error conditions) within the boundary above. Lexical metrics (ROUGE-L, token Jaccard) are recorded as diagnostics, not used as the gate, because they catch quoting but not paraphrase.
+  - **Validator:** a fresh-context Claude validator sees the task statement, pre-patch public headers, the `L1` prose, and the gold tests, never the patch. It labels each sentence `public_contract`, `domain_invariant`, or `test_fixture_leak`, adjudicates literal flags, checks that each hidden assertion is implied (underspecified) and that the prose does not dictate internal architecture (overspecified). Flagged clauses go back to the author to be rewritten as general behavioral rules.
+  - **Regeneration** is capped at two rounds, because iterating with the tests in view tunes the prose toward them. After the cap, two outcomes stay separate: assertions still unimplied are recorded as the task covariate `spec_gap_count`, and the task stays in the corpus (real issues are underspecified, and all levels share the task set, so this does not confound level comparisons); a leak that persists sets `persistent_leak`, and the task is dropped from every level.
+  - **Calibration:** each validator prompt version has a calibration record. κ (validator against human, threshold 0.7) is measured on a held-out sample from the eval split; few-shot examples and precedent cases from human adjudication come from the dev split only, so the validator is never scored on its own examples. Any prompt change requires a new calibration record measured on a fresh sample. With a single rater, κ is validator against that rater; human-human agreement is added if a second rater joins. Artifacts judged by a validator version without a passing calibration record are not used in measured runs. Because author and validator are the same model family and can share blind spots, the human calibration is never skipped.
 - **`L2` (design note):** written blind by Claude from pre-patch code and `L1`, using a template with required sections (components, interfaces, constraints) and no file-level edit sequence, which belongs to `L3`.
 - **`L3` template (both variants):** required sections for target files, interface contracts, and ordered steps. A missing section fails the artifact, which keeps `L3` from collapsing into `L2`. Fenced code, expressions, and line numbers are banned, which keeps it from collapsing into a diff.
   - **`L3_blind`:** written by Claude from pre-patch code, `L1`, and `L2`.
@@ -203,7 +241,7 @@ pipeline:
 budget:
   mode: fixed_total
   unit: prompt_plus_completion
-  pool: {tokens: 200000, steps: 150, build_minutes: 20}
+  pool: {tokens: 200000, steps: 150, tool_cpu_seconds: 4800}   # 20 minutes x 4 cores x 60
   wall_clock_s: 3600        # safety cap, not a binding budget
 artifact_cap_tokens: 4000
 ```
@@ -364,9 +402,10 @@ Verification is where most harness levers live: cheap checks run often during th
 
 **Build oracle**
 
+- Build and test oracles are per-build-system adapters. The first adapter is CMake, Ninja, and CTest (KDE and proving-ground repos). LibreOffice uses gbuild and CppUnit through make and needs its own adapter before LibreOffice tasks run (see Open questions); everything below describes the CMake adapter unless stated otherwise.
 - Incremental CMake and Ninja builds with ccache, scoped to targets affected by the changed files (from the Ninja dependency graph or the CMake file API).
 - Compiler output is parsed into structured diagnostics; raw logs are stored as artifacts, not fed to the model under `typed`.
-- Build minutes are metered against the trial pool.
+- Tool CPU time (builds, tests, and shell commands) is metered against the trial pool (see Budget governor).
 - **Build trigger (lever):** `on_request` builds only when the agent calls `build`; `after_each_edit` builds the affected targets after every applied edit and appends the parsed diagnostics to the edit's tool result. The second removes a model turn per build and surfaces errors at the edit that caused them.
 - **Build feedback off:** the `build` tool is removed and the toolchain binaries (compilers, CMake, Ninja, make) are masked in the agent shell's mount namespace, so a shell call by absolute path or through an interpreter subprocess also fails. The oracle runs in a separate namespace that keeps them.
 
@@ -414,10 +453,17 @@ The pipeline and each agentic stage's loop are explicit state machines whose eve
 
 **Budget governor**
 
-- **One shared pool per trial.** Tokens, steps, and build minutes are pooled. Each stage may draw at most its `cap` (a fraction of the pool, cumulative across rounds); budget a stage does not use stays in the pool for later stages. Caps may sum to more than 1. An early-exiting stage therefore never penalizes the stages after it.
+- **One shared pool per trial.** Tokens, steps, and tool CPU-seconds are pooled. Each stage may draw at most its `cap` (a fraction of the pool, cumulative across rounds); budget a stage does not use stays in the pool for later stages. Caps may sum to more than 1. An early-exiting stage therefore never penalizes the stages after it.
 - **Token unit:** `prompt_plus_completion`, the prompt and completion tokens the server reports, counted whether or not the prefix cache hit. Cached-token counts are logged but do not change the budget, so budgets do not depend on serving cache state.
 - **Wall clock is a safety cap, not a budget.** It depends on inference speed (speculative decoding, CUDA graphs, model size), so as a binding cap it would penalize slower models in cross-model comparisons. It is set generously; a wall-clock trip ends the trial as `budget_exhausted` with subtype `wall_clock`, is reported separately, and a cell with frequent wall-clock trips is rerun with a higher cap.
-- **Budget signal (lever).** The agent does no token arithmetic: continuous counters are never shown, because self-managed budgets tend to cause premature exits. Levels are `hidden` (no signal) and `warn_75` or `warn_85`: one deterministic warning per stage when utilization of whichever limit will trip first (the stage cap or the pool) crosses the mark, telling the agent to wrap up exploration and move to verification. The warning is a harness intervention, logged as `budget_warning`; a trial that succeeds after one is reported as `recovered_after_warning`, separately from unprompted completion.
+- **Tool CPU budget.** Everything the agent's tools run (builds, tests, shell commands) is metered as one budget, `tool_cpu_seconds`, from the cgroup's CPU accounting, because under `bash_only` a shell `cmake` is indistinguishable from any other command. Config states it in build minutes and converts: `tool_cpu_seconds = minutes × cores × 60`. CPU-seconds are used instead of wall time because they are far less sensitive to host load, and a leaf edit served from ccache costs almost nothing. The wall-clock safety cap still catches hung processes.
+- **cgroup layout.** The trial runs in a systemd transient unit with `Delegate=yes`, so the harness owns the subtree. cgroup v2 allows processes only in leaves of a subtree with controllers enabled, so processes live only in leaves: `tools/build`, `tools/test`, `tools/shell` (and `agent` for baselines). The budget reads `cpu.stat` on `tools`, which sums its children; the leaves give an exact breakdown by kind.
+- **Host variance controls for measured runs.** Fixed core quota and matching `-j`; the trial pinned with `cpuset.cpus` to whole physical cores whose SMT siblings are left idle; vLLM's CPU threads pinned to separate cores, since vLLM shares the host; the CPU frequency governor set to `performance` (a host setup step, recorded in the manifest). Median core frequency and maximum package temperature are logged per trial, and null calibration measures whether frequency droop adds noise to `tool_cpu_seconds`.
+- **Budget signal (lever).** The agent does no token arithmetic: continuous counters are never shown, because self-managed budgets tend to cause premature exits.
+  - Levels: `hidden` (no signal), `warn_75`, `warn_85`. At most one warning per stage, fired when the largest utilization ratio among stage tokens, trial tokens, and tool CPU crosses the mark. The warning names the binding limit (`stage_tokens`, `trial_tokens`, `tool_cpu`), and its text is a hashed template per tool interface and binding limit: token limits ask the agent to stop broad exploration and finalize; the CPU limit asks it to avoid wide rebuilds (and, under `bash_only`, to filter tests). The wall-clock safety cap is not part of the signal.
+  - **Campaign default is `hidden`.** It keeps the spec-level and stage comparisons free of warning effects, matches the baselines (the proxy cuts them off without warning), and keeps best-of-N offline reconstruction valid. `warn_75` and `warn_85` run as a dedicated ablation.
+  - **Selecting a threshold.** The ablation selects on verified pass rate and tokens per success at a fixed pool, with the premature-finish rate (finishing with no diff or an unverified diff) as a guardrail: a threshold that raises it is rejected. `recovered_after_warning` is descriptive only, because an earlier threshold fires in more trials and inflates it by construction.
+  - The warning is a harness intervention, logged as a `budget_warning` event with its binding limit and template hash; a trial that succeeds after one is reported as `recovered_after_warning`, separately from unprompted completion.
 - Budget mode is a factor: `fixed_total` (primary analysis) or `uncapped` (secondary, cost-reported).
 - The first cap to trip ends the stage (stage cap) or the trial (pool) and is recorded as the budget failure subtype with the path that tripped it.
 
@@ -481,9 +527,20 @@ Every trial produces one append-only event log, and all scoring happens offline 
 - Gaming flags, nudges, budget warnings, and measured leaks are reported alongside the class, never folded into it.
 - A hand-labeled sample per campaign measures classifier agreement before results are trusted. Labels are human, never model-generated. The threshold is pre-registered: Cohen's κ ≥ 0.7 on the primary class. Below it, the classifier is revised and the campaign rescored from the logs before any result is reported.
 
+**Records**
+
+Data lives in four records, by when it is known. The manifest holds only what is known before the trial starts; outcomes come from the event log, which stays the source of truth.
+
+| Record | Lifetime | Holds |
+| --- | --- | --- |
+| Task artifact record | One per authored artifact, stored with the task | Level, access flags, gold similarity (ROUGE-L, AST overlap), symbol-leak failures, literal flags, regeneration count, `spec_gap_count`, `persistent_leak`, artifact hash, `calibration_record_id` of the validator that judged it |
+| Calibration record | One per validator prompt version | Validator prompt hash, κ, rater mode (`single_human` or `dual_human`), few-shot source split (always dev), held-out sample size and split (always eval) |
+| Run manifest | One per trial, written before it starts | Configuration and references (below) |
+| Event log and derived rollup | One per trial, append-only; the rollup is recomputed from the log | Everything that happens: budget warnings with binding limit and template hash, usage by stage and by CPU leaf, terminal state, premature finish, `recovered_after_warning`, plan drift, frequency and temperature |
+
 **Run manifest**
 
-- Written at trial start: harness git SHA, conformance suite SHA, cell hash, trial hash, full config (including the pipeline spec), model ID, quantization, and weights revision, serving image digest and the server-reported settings listed under the inference plane, toolchain image digest, repo SHA or SWHID, task split, history-stripping and fail-to-pass withholding confirmation, seed, prompt template hashes, and spec level, and hashes of every frozen input artifact with its `test_access` and `patch_access` flags, gold-similarity score, and `spec_gap` count.
+- Written at trial start: harness git SHA, conformance suite SHA, cell hash, trial hash, full config (including the pipeline spec, stage caps, budget pool, `budget_signal` mode, and the hash of the warning template set), model ID, quantization, and weights revision, serving image digest and the server-reported settings listed under the inference plane, toolchain image digest, repo SHA or SWHID, task split, history-stripping and fail-to-pass withholding confirmation, seed, prompt template hashes, spec level, the IDs and hashes of every task artifact record the trial consumes and their calibration record IDs, core quota, `-j`, cpuset, CPU governor, and wall-clock safety cap.
 - Sufficient to rerun any trial and to drop trials whose manifest shows drift.
 
 **Plan drift**
@@ -514,7 +571,7 @@ Every trial produces one append-only event log, and all scoring happens offline 
 - **Primary:** verified pass rate at a fixed token pool (Pipeline measurement rule 3).
 - **Efficiency:** tokens per verified success, computed per cell as total pool tokens across all trials (failures included) divided by verified successes. Generated (completion) and consumed (prompt) tokens are reported separately, because generation is decode-bound and dominates time per token, while consumed tokens are largely prefix-cached.
 - **Frontier:** results are reported as pass rate against tokens. A lever that shifts the frontier improves the harness; a lever that only moves along it trades tokens for correctness, and is reported as such.
-- Wall clock is reported for information only; it follows from tokens and build minutes on a fixed serving setup.
+- Wall clock is reported for information only; it follows from tokens and tool CPU on a fixed serving setup.
 
 **Headroom**
 
@@ -616,7 +673,7 @@ Figures cited from external studies are marked [ref needed] until a source link 
 - [x] Default edit format for the first campaign: search and replace, with unified diff as the comparison arm (resolved Nov 2026; see Edit protocol).
 - [x] One primary class per trial or multiple: one primary class for the regression, secondary classes as flags (resolved Dec 2026; see Classifier).
 - [x] Does the stuck nudge count as a harness intervention? Yes; reported as `recovered_after_nudge` (resolved Dec 2026; see Stuck detector).
-- [ ] What wall-clock safety cap and build-minute pool are realistic once the build-cycle timing check is done?
+- [ ] What wall-clock safety cap and tool CPU budget are realistic once the build-cycle timing check is done?
 - [x] Should the harness support sub-agents in v1? No; listed in v1 non-goals (resolved Dec 2026).
 - [x] For `native_format`, harness-rendered Harmony against vLLM's completions endpoint, not the Responses API (resolved Dec 2026; confirm against the pinned vLLM version).
 - [x] Under `bash_only`, the agent sees raw compiler output; diagnostics are parsed offline for the classifier (resolved Dec 2026).
@@ -624,7 +681,9 @@ Figures cited from external studies are marked [ref needed] until a source link 
 - [x] How are `L1` to `L3` artifacts authored at scale, and what excludes one from measured runs? Authoring pipelines with rule-based gates; no calibrated similarity cutoff (resolved Dec 2026; see Authoring pipelines).
 - [x] Is best-of-N competitive at a fixed token pool? Measured by a periodic calibration experiment over whole trajectories, so vLLM's `n` parameter is not involved (resolved Dec 2026; see Best-of-N calibration).
 - [x] Is the agent shown its remaining budget? No continuous counter; a single threshold warning is a lever (resolved Dec 2026; see Budget governor).
-- [ ] Which expected values in `L1` count as observable behavior and which as test leakage, and who adjudicates borderline cases?
-- [ ] Default `budget_signal` threshold once screened, and whether the warning should also fire on the build-minute pool.
+- [x] Which expected values in `L1` count as observable behavior, and who adjudicates borderline cases? The L1 boundary table and symbol gate decide most cases; the calibrated validator decides the rest; humans adjudicate only the calibration sample (resolved Dec 2026; see Authoring pipelines).
+- [x] Default `budget_signal` threshold, and does the warning cover build cost? Campaign default `hidden`; the threshold is chosen by ablation on pass rate and tokens per success with a premature-finish guardrail; one warning covers stage tokens, trial tokens, and tool CPU (resolved Dec 2026; see Budget governor).
+- [ ] LibreOffice build and test adapter: gbuild targets, CppUnit test selection, how `compile_commands.json` is generated, and the verified public-header glob list for the symbol gate.
+- [ ] Does frequency droop add measurable noise to `tool_cpu_seconds` under the variance controls, or is logging it enough?
 - [ ] Which mechanism detects write attempts on read-only mounts by processes outside harness tools: audit rules or an eBPF hook?
 - [ ] Does vLLM offer a batch-invariant serving mode that would allow concurrent measured trials without changing outputs, and is the throughput gain worth the validation cost?
