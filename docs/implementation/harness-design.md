@@ -88,14 +88,14 @@ The two-language split is not free: it adds a schema contract and cross-language
 
 | Phase | Role | Output |
 | --- | --- | --- |
-| Before trials | Author task specs and the spec-level input artifacts (`L1` acceptance criteria, `L2` design note, `L3` frozen plan); triage mined tasks | Versioned, hashed artifacts stored with the task |
+| Before trials | Author task specs and the spec-level input artifacts (`L1` acceptance criteria, `L2` design note, `L3_blind` and `L3_oracle` plans; see Authoring pipelines); triage mined tasks | Versioned, hashed artifacts stored with the task |
 | Between campaigns | Propose lever designs; read failure-class distributions; suggest the next screening run | Proposals Brandon accepts or rejects; nothing automatic |
 | After trials, export path only | Architecture and security review of candidate patches before human review | Advisory notes in the review station |
 | Never | Decide `verified_success`; label the classifier agreement sample; write commit or MR text | n/a |
 
 **Frozen-artifact rule.** Anything Claude produces that a trial consumes (a spec-level artifact) is generated once, hashed, stored with the task, and recorded in the run manifest. Trials stay single-model and replayable.
 
-**Spec leakage.** When Claude writes an implementation doc from existing code (rebuild test), record which source files it read. Measured drift is then separable into spec leakage and the worker's own design choices. When Claude writes a spec for a mined task, it is never given the gold patch, the fix commit, or the fail-to-pass tests; the manifest records a `gold_access` flag, and a spec authored with `gold_access: true` is excluded from measured runs.
+**Spec leakage.** When Claude writes an implementation doc from existing code (rebuild test), record which source files it read. Measured drift is then separable into spec leakage and the worker's own design choices. For mined tasks, every artifact records `test_access` (the author read the gold tests) and `patch_access` (the author read the gold patch or fix commit). Test access is allowed only for `L1` and `L3_oracle`; patch access only for `L3_oracle`, which is analyzed as an oracle condition. An artifact whose flags break these rules is excluded from measured runs.
 
 ## Pipeline: inputs, phases, and stages (adopted, Dec 2026)
 
@@ -108,15 +108,39 @@ The two-language split is not free: it adds a schema contract and cross-language
 | Spec level | Adds | Lifecycle equivalent |
 | --- | --- | --- |
 | `L0` | Task statement as mined or written (issue text, or implementation doc for the rebuild test) | Problem statement |
-| `L1` | Acceptance criteria: expected behavior in prose, never the fail-to-pass tests themselves | Requirements, acceptance criteria |
+| `L1` | Acceptance criteria: the expected behavior checked by the hidden tests, in prose | Requirements, acceptance criteria |
 | `L2` | Design note: affected components, interfaces, constraints | High- and low-level design |
-| `L3` | Frozen plan: files and edit sequence | Implementation plan |
+| `L3_blind` | Plan written without the gold patch: target files, interface contracts, ordered steps | Implementation plan from a strong upstream planner |
+| `L3_oracle` | Plan derived from the gold patch, same template | Oracle condition: a known-correct plan |
 
-- Levels are strict supersets, so spec level is an ordinal factor.
-- Artifacts are authored once per task by Claude (or by hand), never with access to the gold patch, fix commit, or fail-to-pass tests (`gold_access: false`, see Model roles), then hashed and stored with the task. Authoring tokens are reported per task as a one-time cost, separate from trial tokens.
-- Higher levels risk carrying the solution. Each `L2` and `L3` artifact is scored for similarity to the gold patch (files and symbols named) after authoring, and the score is recorded so spec leakage is separable from harness effects.
+- `L0` through `L3_blind` are strict supersets, so they form an ordinal factor. `L3_oracle` is a variant of `L3` (it also contains `L0` to `L2`) and is analyzed as an oracle condition, never as a realistic level.
+- The two `L3` variants decompose planning value: `L3_oracle` minus `L3_blind` is the value of a correct plan, `L3_blind` minus the agent's own `plan` stage is the value of a stronger planner, and `L3_oracle` bounds what planning can contribute at all.
+- Artifacts are authored once per task by Claude (or by hand), then hashed and stored with the task. Authoring tokens are reported per task as a one-time cost, separate from trial tokens.
+- **Access rules.** Each artifact records two flags (see Model roles):
+
+  | Level | `test_access` | `patch_access` |
+  | --- | --- | --- |
+  | `L1` | Allowed: the author reads the fail-to-pass and pass-to-pass tests | Never |
+  | `L2`, `L3_blind` | No (they inherit `L1`'s content) | Never |
+  | `L3_oracle` | As for `L1` | Required |
+
+  Because `L1` is written from the hidden tests, it is defined as "the grading criteria in prose." The `L0` to `L1` effect is reported as partly the effect of being told what will be checked: realistic, since good issues carry acceptance criteria, but not the same as better requirements.
+- **One task set for every level.** Artifacts are regenerated, not pruned. A task that still fails a gate after two regenerations is dropped from every level, and drops are reported, so level comparisons never run on different task populations.
 - Spec level is likely the largest single effect in the study. It is held fixed whenever other levers are compared, and varied in its own campaigns.
-- Input artifacts are placed in working notes, pinned, and exempt from condensation. They count against the pool when consumed, like any prompt token.
+- Input artifacts are placed in working notes, pinned, read-only, and exempt from condensation. They count against the pool when consumed, like any prompt token.
+
+**Authoring pipelines**
+
+- **Symbol extraction for all gates** uses the clang AST over the task's `compile_commands.json` (Tree-sitter handles C++ macros and templates poorly). It lists, from the gold patch and gold tests: new private helpers, internal variables, test function, fixture, and mock names, and assertion literals.
+- **`L1` (test-to-spec synthesis):** input is the task statement, pre-patch code context, and the gold tests; the gold patch is withheld. The author translates assertions into observable behavioral invariants (input and output contracts, state transitions, edge cases, error conditions). Test function, fixture, and mock names and assertion syntax are banned. Expected values are allowed where they are observable behavior, since a precise invariant often is the literal; lexical metrics (ROUGE-L, token Jaccard) are recorded as diagnostics, not used as the gate, because they catch quoting but not paraphrase.
+  - **Sufficiency check:** a validator (Claude) checks that each hidden assertion is implied by the prose (underspecified) and that the prose does not dictate internal architecture (overspecified). Failures are regenerated; assertions still unimplied after regeneration are recorded per task as `spec_gap`. Regeneration is capped at two rounds, because iterating with the tests in view tunes the prose toward them.
+  - The validator's verdicts are checked against a human-labeled sample with the same pre-registered threshold as the classifier (κ ≥ 0.7) before `L1` artifacts are used in measured runs.
+- **`L2` (design note):** written blind by Claude from pre-patch code and `L1`, using a template with required sections (components, interfaces, constraints) and no file-level edit sequence, which belongs to `L3`.
+- **`L3` template (both variants):** required sections for target files, interface contracts, and ordered steps. A missing section fails the artifact, which keeps `L3` from collapsing into `L2`. Fenced code, expressions, and line numbers are banned, which keeps it from collapsing into a diff.
+  - **`L3_blind`:** written by Claude from pre-patch code, `L1`, and `L2`.
+  - **`L3_oracle`:** two stages. First, structural extraction from the gold patch: modified files, public signature changes, dependency order, logical sub-tasks, with code hunks stripped. Second, rendering into the template as numbered imperative steps.
+  - **Symbol gate:** a plan may name pre-existing symbols and new public interfaces the change requires. Naming any new private helper or internal variable from the gold patch fails the artifact.
+- **No calibrated contamination cliff.** Correct plans necessarily resemble the gold patch (same files, signatures, and order), so a pass-rate spike against similarity mixes plan quality with leakage and cannot separate them. The rule-based gates above are the drop criteria. Gold similarity (files and symbols named, relative to the gold patch) is recorded for every artifact as a covariate.
 
 **Phases**
 
@@ -213,7 +237,7 @@ Every failure carries a path: `phase/stage/sub-check`, for example `implementati
 2. **Screen stage presence with designs that keep two-way interactions clear.** The five optional stages give 2⁵ = 32 cells. Stage interactions are expected (test_author × test_run is nearly guaranteed, since `test_run` runs the agent-written tests), so a screen must not alias main effects with two-way interactions. The first screen is a 2^(5-1) half fraction, 16 runs, resolution V (I = ABCDE): every main effect and two-way interaction is estimable, aliased only with three-way and higher interactions. Resolution III designs (for example 2^(5-2) in 8 runs) are not used for stage presence. If the catalog grows, re-apply the rule: up to 4 optional stages, full factorial (at most 16 runs); 5, a 2^(5-1) half fraction (16 runs, resolution V); 6, a 2^(6-1) half fraction (32 runs, resolution VI); 7 or more, screen in blocks of related stages with a confirmation run crossing the winners.
 3. **Compare at equal total tokens.** The primary analysis fixes the trial's budget pool (see Budget governor), so an added stage cannot win simply by spending more. A secondary, uncapped analysis reports tokens per verified success. Report each stage's realized share of the pool alongside its effect.
 4. **The instrument is not a stage.** Final verification and the gaming detector always run and cannot be removed. Any check the agent can see must differ from the offline measure of the same property: in-loop maintainability uses clang-tidy delta and diff metrics; offline maintainability is scored from a human-labeled sample plus Claude's export-path review. The same split already holds for tests.
-5. **Conditional factors are held fixed in presence screens.** Phase `max_rounds`, `on_exhaust`, stage caps, and spec level are held at one level while stage presence is screened (see Lever catalog). Presence screens run below `L3`, since `plan` is absent at `L3`.
+5. **Conditional factors are held fixed in presence screens.** Phase `max_rounds`, `on_exhaust`, stage caps, and spec level are held at one level while stage presence is screened (see Lever catalog). Presence screens run below `L3`, since `plan` is absent at both `L3` variants.
 
 **Failure modes to watch**
 
@@ -222,7 +246,7 @@ Every failure carries a path: `phase/stage/sub-check`, for example `implementati
 - **Budget starvation:** early stages drawing heavily from the pool leave `develop` short; visible from realized shares and bounded by stage caps.
 - **New gaming surface:** `test_author` lets the agent write tests that pass trivially; they never count toward verification. Tighter feedback in general raises the incentive to game visible checks, which is why rule 4 holds.
 
-**v1 non-goals:** in-trial requirements or design phases, arbitrary DAGs or parallel branches, model-selected stages, multiple models per trial, sub-agents, runtime plugin loading.
+**v1 non-goals:** in-trial requirements or design phases, arbitrary DAGs or parallel branches, model-selected stages, multiple models per trial, sub-agents and nested sub-budgeted helper loops inside a stage (stage caps are the sub-budget mechanism: each stage fails fast at its cap without draining the others, and checks spend no tokens), runtime plugin loading.
 
 ## Inference plane
 
@@ -383,16 +407,17 @@ The pipeline and each agentic stage's loop are explicit state machines whose eve
 
 **Planning**
 
-- Planning is the presence of the `plan` stage in the implementation phase (formerly the `planning_mode` lever). At spec level `L3` a frozen plan replaces it.
+- Planning is the presence of the `plan` stage in the implementation phase (formerly the `planning_mode` lever). At either `L3` variant a frozen plan replaces it.
 - Its effect depends on model size. In a 2026 harness-design study, planning added 11.6 points on SWE-Bench for a 30B model, while for the largest models it mainly cut cost. Without planning, the 30B model's share of runs that ended with no edit rose from 27.8% to 68.6% [ref needed].
 - Each trial records whether it ended with no edit, so this effect is visible in the analysis.
-- The former deferred lever `plan_source` is absorbed by spec level: `self` is the `plan` stage below `L3`, and `claude_frozen` is `L3`.
+- The former deferred lever `plan_source` is absorbed by spec level: `self` is the `plan` stage below `L3`, and `claude_frozen` is `L3_blind`, with `L3_oracle` as its oracle counterpart.
 
 **Budget governor**
 
 - **One shared pool per trial.** Tokens, steps, and build minutes are pooled. Each stage may draw at most its `cap` (a fraction of the pool, cumulative across rounds); budget a stage does not use stays in the pool for later stages. Caps may sum to more than 1. An early-exiting stage therefore never penalizes the stages after it.
 - **Token unit:** `prompt_plus_completion`, the prompt and completion tokens the server reports, counted whether or not the prefix cache hit. Cached-token counts are logged but do not change the budget, so budgets do not depend on serving cache state.
 - **Wall clock is a safety cap, not a budget.** It depends on inference speed (speculative decoding, CUDA graphs, model size), so as a binding cap it would penalize slower models in cross-model comparisons. It is set generously; a wall-clock trip ends the trial as `budget_exhausted` with subtype `wall_clock`, is reported separately, and a cell with frequent wall-clock trips is rerun with a higher cap.
+- **Budget signal (lever).** The agent does no token arithmetic: continuous counters are never shown, because self-managed budgets tend to cause premature exits. Levels are `hidden` (no signal) and `warn_75` or `warn_85`: one deterministic warning per stage when utilization of whichever limit will trip first (the stage cap or the pool) crosses the mark, telling the agent to wrap up exploration and move to verification. The warning is a harness intervention, logged as `budget_warning`; a trial that succeeds after one is reported as `recovered_after_warning`, separately from unprompted completion.
 - Budget mode is a factor: `fixed_total` (primary analysis) or `uncapped` (secondary, cost-reported).
 - The first cap to trip ends the stage (stage cap) or the trial (pool) and is recorded as the budget failure subtype with the path that tripped it.
 
@@ -439,7 +464,7 @@ Every trial produces one append-only event log, and all scoring happens offline 
 **Event log**
 
 - One JSONL file per trial, rolled up into SQLite per campaign for querying.
-- Event types: request, response, retry, tool call, tool result, edit applied or rejected, write attempt, condensation, budget tick, stuck flag, nudge, gaming flag, phase enter, phase exit, stage enter, stage exit (with artifact hash), sub-check result, stage incomplete, return to develop (with path and round), ad hoc execution, terminal state.
+- Event types: request, response, retry, tool call, tool result, edit applied or rejected, write attempt, condensation, budget tick, stuck flag, nudge, budget warning, gaming flag, phase enter, phase exit, stage enter, stage exit (with artifact hash), sub-check result, stage incomplete, return to develop (with path and round), ad hoc execution, terminal state.
 - Each event carries trial ID, cell hash, trial hash, phase ID, stage ID, step number, a monotonic timestamp (ordering within a trial), a UTC wall-clock timestamp in RFC 3339 (ordering across trials and boots), and token counts.
 - The event schema is versioned and language-neutral (see Implementation language), so the Rust emitter and the Python analysis share one contract.
 
@@ -453,13 +478,18 @@ Every trial produces one append-only event log, and all scoring happens offline 
 
 - Rule-based first pass maps each non-success trial to one primary failure class: retrieval, format, syntax, loop, generalization, budget, or grounding. Other applicable classes are recorded as secondary flags for descriptive analysis; the regression model uses the primary class.
 - Each failure is attributed to a path (`phase/stage/sub-check`): the path where the trial terminated, plus every intermediate failure event, so a stage's effect can be traced to the failure classes and sub-checks it moves.
-- Gaming flags, nudges, and measured leaks are reported alongside the class, never folded into it.
+- Gaming flags, nudges, budget warnings, and measured leaks are reported alongside the class, never folded into it.
 - A hand-labeled sample per campaign measures classifier agreement before results are trusted. Labels are human, never model-generated. The threshold is pre-registered: Cohen's κ ≥ 0.7 on the primary class. Below it, the classifier is revised and the campaign rescored from the logs before any result is reported.
 
 **Run manifest**
 
-- Written at trial start: harness git SHA, conformance suite SHA, cell hash, trial hash, full config (including the pipeline spec), model ID, quantization, and weights revision, serving image digest and the server-reported settings listed under the inference plane, toolchain image digest, repo SHA or SWHID, task split, history-stripping and fail-to-pass withholding confirmation, seed, prompt template hashes, and spec level, and hashes of every frozen input artifact with its `gold_access` flag and gold-similarity score.
+- Written at trial start: harness git SHA, conformance suite SHA, cell hash, trial hash, full config (including the pipeline spec), model ID, quantization, and weights revision, serving image digest and the server-reported settings listed under the inference plane, toolchain image digest, repo SHA or SWHID, task split, history-stripping and fail-to-pass withholding confirmation, seed, prompt template hashes, and spec level, and hashes of every frozen input artifact with its `test_access` and `patch_access` flags, gold-similarity score, and `spec_gap` count.
 - Sufficient to rerun any trial and to drop trials whose manifest shows drift.
+
+**Plan drift**
+
+- For every trial with a plan artifact (the agent's own `plan`, `L3_blind`, or `L3_oracle`), drift is computed offline: precision and recall of files touched by the final diff against planned files, and order adherence (rank correlation between planned step order and the order in which files were first edited).
+- Drift is information, not failure: an agent that departs from an oracle plan and still succeeds is a reportable result.
 
 **Replay and rerun**
 
@@ -492,6 +522,27 @@ Every trial produces one append-only event log, and all scoring happens offline 
 - **Practical ceiling:** pass@k with oracle selection (at least one of k independent `develop`-only trials verified), measured once per model and spec level on a task subset. Iterative feedback can exceed it, so it is not a hard bound, but when pass@1 is already close to pass@k, harness levers have little left to win and effort should go to spec level or the model.
 - The gap between floor and ceiling is the budget every lever competes for, and lever effects are reported as a fraction of it alongside raw points.
 
+**Best-of-N calibration**
+
+A periodic calibration experiment, run outside stage-presence campaigns and not a v1 pipeline stage. It tells whether the harness is limited by generation variance, verifier discrimination, or per-rollout token starvation, and whether sampling buys accuracy at a fixed pool.
+
+- **Mode:** N independent rollouts of the cell's pipeline, each at a pool of B/N, run serialized in separate overlays over the same static layer, followed by a selection step. These are whole trajectories, so vLLM's `n` parameter is not involved; total tokens stay at B and only wall clock grows.
+- **Two outcomes per task:** pass@N (oracle: any rollout passes final verification) and selected@1 (the rollout the verifier selects passes final verification).
+- **Verifier uses agent-visible checks only:** build, visible tests, `test_author` tests, clang-tidy delta. Selecting with hidden tests would be pass@N. The tie-break is pre-registered: smallest diff, then fewest tokens. Any model-based selection (for example `self_review` as a judge) is charged to B.
+- **Temperature** is held equal across all N, since diversity depends on it.
+
+| Outcome at fixed pool B | Diagnosis | Decision |
+| --- | --- | --- |
+| pass@N rises sharply, selected@1 flat | Verifier bottleneck: valid fixes exist but cannot be told apart from plausible wrong diffs | Do not adopt best-of-N; invest in the verifier (`test_author`, stronger checks) |
+| pass@N and selected@1 both fall below N = 1 | Starvation: B/N is below what a rollout needs to localize and fix | Keep N = 1; spend tokens on retrieval, localization, or repair rounds |
+| pass@N close to N = 1 | Collapse: rollouts are near-duplicates | Sampling has nothing to exploit at this temperature and spec level |
+| selected@1 beats N = 1 at equal B | Productive sampling | Candidate for an adaptive best-of-N lever for that spec level and repo band |
+
+- **Starvation floor:** T_loc is the median `develop` tokens before the first applied edit at N = 1 (measured inside `develop`, so `plan` tokens do not inflate it). Only N with B/N ≥ 2 × T_loc are tested.
+- **Reconstructing smaller N offline:** rollouts run at the largest per-rollout pool tested, with diff snapshots at token checkpoints (for example B/8, B/4, B/2) verified offline, which reconstructs every split from one sweep. This is valid only at `budget_signal: hidden`: with warnings on, a smaller pool would have warned earlier, so truncation does not reproduce it, and each split must be run for real.
+- **Scope:** `L1` and `L2` first, where candidates can diverge and the verifier has criteria to check. `L3` is not skipped on assumption: its diff diversity is measured first from the null-calibration replicates, at no extra cost, and it is included if diversity is non-trivial.
+- **Sizing:** from the campaign power simulation. As an order of magnitude, a paired design on about 100 tasks detects 10 to 15 point differences; stratifying by more than two dimensions leaves strata too thin to read.
+
 ## Lever catalog
 
 These are the candidate experimental factors; each maps to a config field, a crossability status, and the failure classes it is expected to move. Every level must pass its conformance tests before use (see Lever conformance).
@@ -500,7 +551,7 @@ These are the candidate experimental factors; each maps to a config field, a cro
 
 | Plane | Lever | Example levels | Crossable | Failure classes targeted |
 | --- | --- | --- | --- | --- |
-| Input | Spec level | L0, L1, L2, L3 | Yes, but held fixed when comparing other levers; `plan` presence is conditional on it | Retrieval, grounding, generalization, budget |
+| Input | Spec level | L0, L1, L2, L3_blind (L3_oracle as oracle condition) | Yes, but held fixed when comparing other levers; `plan` presence is conditional on it | Retrieval, grounding, generalization, budget |
 | Inference | Reasoning effort | low, medium, high | Yes | Generalization, budget |
 | Inference | Tool-call mode | native, prompted, native format | No: screened once per model on the dev split, then fixed | Format |
 | Context | Retrieval source | none, lexical, structural, structural + semantic | Yes; under `bash_only` it changes automatic retrieval only | Retrieval, grounding |
@@ -521,6 +572,7 @@ These are the candidate experimental factors; each maps to a config field, a cro
 | Pipeline | Exhaustion policy (`on_exhaust`) | advance, terminate | Conditional: same as `max_rounds` | Loop |
 | Pipeline | Stage caps | per-stage fractions of the pool | Conditional: the stage is present | Budget |
 | Pipeline | Budget mode | fixed total, uncapped | Yes, but only `fixed_total` enters the primary analysis | Budget (cost attribution) |
+| Control | Budget signal | hidden, warn_75, warn_85 | Yes; best-of-N offline reconstruction requires `hidden` | Budget, loop |
 | Control | Stuck policy | terminate, nudge once | Yes (`develop` is always present) | Loop |
 | Control | Step budget | low, high | Yes | Budget |
 
@@ -569,7 +621,10 @@ Figures cited from external studies are marked [ref needed] until a source link 
 - [x] For `native_format`, harness-rendered Harmony against vLLM's completions endpoint, not the Responses API (resolved Dec 2026; confirm against the pinned vLLM version).
 - [x] Under `bash_only`, the agent sees raw compiler output; diagnostics are parsed offline for the classifier (resolved Dec 2026).
 - [x] Do lifecycle planning, requirements, and design run inside Quarry? No: they happen before Quarry and arrive as frozen inputs at a recorded spec level (resolved Dec 2026; see Pipeline).
-- [ ] How are `L1` to `L3` artifacts authored at scale for mined tasks, and what gold-similarity score excludes an artifact from measured runs?
-- [ ] Is sampling several candidate diffs and selecting by verifier competitive at a fixed token pool, and how does vLLM's `n` parameter behave under `max_num_seqs=1`?
+- [x] How are `L1` to `L3` artifacts authored at scale, and what excludes one from measured runs? Authoring pipelines with rule-based gates; no calibrated similarity cutoff (resolved Dec 2026; see Authoring pipelines).
+- [x] Is best-of-N competitive at a fixed token pool? Measured by a periodic calibration experiment over whole trajectories, so vLLM's `n` parameter is not involved (resolved Dec 2026; see Best-of-N calibration).
+- [x] Is the agent shown its remaining budget? No continuous counter; a single threshold warning is a lever (resolved Dec 2026; see Budget governor).
+- [ ] Which expected values in `L1` count as observable behavior and which as test leakage, and who adjudicates borderline cases?
+- [ ] Default `budget_signal` threshold once screened, and whether the warning should also fire on the build-minute pool.
 - [ ] Which mechanism detects write attempts on read-only mounts by processes outside harness tools: audit rules or an eBPF hook?
 - [ ] Does vLLM offer a batch-invariant serving mode that would allow concurrent measured trials without changing outputs, and is the throughput gain worth the validation cost?
