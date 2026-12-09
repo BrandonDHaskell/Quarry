@@ -22,11 +22,36 @@ The Quarry harness is the private `harness` package that drives a model through 
 
 ## Architecture overview
 
-The harness is seven planes around one control loop. A trial takes frozen input artifacts and runs an ordered pipeline of phases, each holding one or more stages (see Pipeline: inputs, phases, and stages), and each agentic stage is a sequence of steps that each pass through context, inference, action, and verification.
+The harness is seven planes around one control loop: inference (including the metering proxy), context, environment, action, verification, control, and measurement. A trial takes frozen input artifacts and runs an ordered pipeline of phases, each holding one or more stages (see Pipeline: inputs, phases, and stages), and each agentic stage is a sequence of steps that each pass through context, inference, action, and verification.
 
 &#91;embedded content: harness architecture · 7 planes\]
 
+The diagram predates the metering proxy, the phase structure, and the four data records; redraw it before circulating the doc.
+
 Each step: the control plane asks the context plane for a request, sends it to the model through the metering proxy, executes the returned action in the sandbox, and gets verdicts from the build and test oracles. Every plane emits events to the measurement plane, which scores the trial offline.
+
+**Glossary**
+
+| Term | Meaning |
+| --- | --- |
+| Task | One unit of work from `cppbench`: repo at a SHA, task statement, hidden tests, and its authored input artifacts |
+| Trial | One run of one arm on one task under one configuration, from manifest to terminal state |
+| Arm | The agent under test: Quarry, mini-SWE-agent, or OpenHands |
+| Lever, factor | A recorded config field that can change outcomes; "level" alone means one of its values |
+| Cell | One combination of lever levels in a design; identified by the cell hash |
+| Replicate | A repeated trial of the same task in the same cell, differing only in seed |
+| Campaign | A designed set of cells run over a task set and analyzed together |
+| Spec level | `L0`, `L1`, `L2`, `L3_blind`, or `L3_oracle`: how much frozen upstream work a trial receives |
+| Input artifact | A frozen, hashed spec-level document authored before trials; described by a task artifact record |
+| Phase | A group of stages in canonical order: `implementation` or `testing` |
+| Stage | One agentic or check unit inside a phase |
+| Sub-check | One named result inside a check stage, the last element of a failure path |
+| Step | One model request inside an agentic stage, followed by at most one tool action |
+| Round | One return of work to `develop` from a later stage, counted per phase |
+| Pool | The trial's shared budget of tokens, steps, and tool CPU-seconds |
+| Cap | The maximum fraction of the pool one agentic stage may draw |
+| Export level | `E0` to `E3`: what may leave the sandbox for a target repo |
+| Standing tier | `0` to `3`: community standing for a target repo, which sets E3's limits (Build Requirements §8.2) |
 
 ## Implementation language (adopted, Dec 2026)
 
@@ -86,14 +111,14 @@ The two-language split is not free: it adds a schema contract and cross-language
 
 **Claude's responsibilities**
 
-| Phase | Role | Output |
+| When | Role | Output |
 | --- | --- | --- |
 | Before trials | Author task specs and the spec-level input artifacts (`L1` acceptance criteria, `L2` design note, `L3_blind` and `L3_oracle` plans; see Authoring pipelines); triage mined tasks | Versioned, hashed artifacts stored with the task |
 | Between campaigns | Propose lever designs; read failure-class distributions; suggest the next screening run | Proposals Brandon accepts or rejects; nothing automatic |
 | After trials, export path only | Architecture and security review of candidate patches before human review | Advisory notes in the review station |
 | Never | Decide `verified_success`; label the classifier agreement sample; write commit or MR text | n/a |
 
-**Frozen-artifact rule.** Anything Claude produces that a trial consumes (a spec-level artifact) is generated once, hashed, stored with the task, and recorded in the run manifest. Trials stay single-model and replayable.
+**Frozen-artifact rule.** Anything Claude produces that a trial consumes (a spec-level artifact) is generated once, hashed, stored with the task as a task artifact record, and referenced from the run manifest. Trials stay single-model and replayable.
 
 **Spec leakage.** When Claude writes an implementation doc from existing code (rebuild test), record which source files it read. Measured drift is then separable into spec leakage and the worker's own design choices. For mined tasks, every artifact records `test_access` (the author read the gold tests) and `patch_access` (the author read the gold patch or fix commit). Test access is allowed only for `L1` and `L3_oracle`; patch access only for `L3_oracle`, which is analyzed as an oracle condition. An artifact whose flags break these rules is excluded from measured runs.
 
@@ -125,7 +150,7 @@ The two-language split is not free: it adds a schema contract and cross-language
   | `L3_oracle` | As for `L1` | Required |
 
   Because `L1` is written from the hidden tests, it is defined as "the grading criteria in prose." The `L0` to `L1` effect is reported as partly the effect of being told what will be checked: realistic, since good issues carry acceptance criteria, but not the same as better requirements.
-- **One task set for every level.** Artifacts are regenerated, not pruned. A task that still fails a gate after two regenerations is dropped from every level, and drops are reported, so level comparisons never run on different task populations.
+- **One task set for every level.** Artifacts are regenerated, not pruned. A task whose artifact still fails a leak or template gate after two regenerations is dropped from every level, and drops are reported, so level comparisons never run on different task populations. An unresolved spec gap does not drop the task; it is recorded as `spec_gap_count` (see Authoring pipelines).
 - Spec level is likely the largest single effect in the study. It is held fixed whenever other levers are compared, and varied in its own campaigns.
 - Input artifacts are placed in working notes, pinned, read-only, and exempt from condensation. They count against the pool when consumed, like any prompt token.
 
@@ -187,7 +212,7 @@ The two-language split is not free: it adds a schema contract and cross-language
 | `implementation` | Turn the inputs into a diff under static analysis and review | `plan`, `test_author`, `develop`, `maintain`, `self_review` |
 | `testing` | Validate the diff against agent-visible tests before final verification | `test_run` |
 
-Final verification and the gaming detector run after the last present stage and are not part of any phase (rule 4).
+Final verification and the gaming detector run after the last present stage and are not part of any phase (pipeline rule 4).
 
 **Stage kinds**
 
@@ -242,6 +267,7 @@ budget:
   mode: fixed_total
   unit: prompt_plus_completion
   pool: {tokens: 200000, steps: 150, tool_cpu_seconds: 4800}   # 20 minutes x 4 cores x 60
+  signal: hidden            # budget signal lever; campaign default
   wall_clock_s: 3600        # safety cap, not a binding budget
 artifact_cap_tokens: 4000
 ```
@@ -250,10 +276,10 @@ artifact_cap_tokens: 4000
 
 | Stage | Phase | Kind | Purpose | Notes |
 | --- | --- | --- | --- | --- |
-| `plan` | implementation | Agentic | Explore read-only and write a plan before any edit | Plan artifact pinned in working notes, exempt from condensation. Absent at spec level `L3`, where the frozen plan fills the same slot |
+| `plan` | implementation | Agentic | Explore read-only and write a plan before any edit | Plan artifact pinned in working notes, exempt from condensation. Absent at both `L3` variants, where the frozen plan fills the same slot |
 | `test_author` | implementation | Agentic | Write a reproducer test that fails before the fix | Writes only to the agent test path; agent-written tests are in-loop signal only, never verification |
 | `develop` | implementation | Agentic | Implement the change | Required; contains the step loop and stuck detector |
-| `maintain` | implementation | Check | Static analysis: clang-tidy delta and diff-locality metrics | Not the offline maintainability score (rule 4) |
+| `maintain` | implementation | Check | Static analysis: clang-tidy delta and diff-locality metrics | Not the offline maintainability score (pipeline rule 4) |
 | `self_review` | implementation | Agentic | Read-only peer review of own diff; verdict `approve` or `changes_requested` with findings | Same model; `changes_requested` is a failure that returns to `develop` |
 | `test_run` | testing | Check | Run targeted agent-visible tests, return failures | Includes `test_author` tests when that stage is present |
 
@@ -269,7 +295,7 @@ artifact_cap_tokens: 4000
 
 Every failure carries a path: `phase/stage/sub-check`, for example `implementation/maintain/clang_tidy_delta` or `testing/test_run/test:KCalendarTest`. The trial records the path where it terminated, and every intermediate failure (each return, each `stage_incomplete`) is an event with its own path. A stage's effect can then be traced to the failure classes and sub-checks it moves, and to the tokens it spent, not just to pass rate.
 
-**Measurement rules (not exhaustive; expect additions as the harness is built)**
+**Pipeline rules (not exhaustive; expect additions as the harness is built)**
 
 1. **Canonical order; presence is the factor.** Present stages always run in the order plan, test_author, develop, maintain, self_review, test_run. Free ordering gives k! permutations and confounds order with presence. Order may become its own experiment later for specific stage pairs.
 2. **Screen stage presence with designs that keep two-way interactions clear.** The five optional stages give 2⁵ = 32 cells. Stage interactions are expected (test_author × test_run is nearly guaranteed, since `test_run` runs the agent-written tests), so a screen must not alias main effects with two-way interactions. The first screen is a 2^(5-1) half fraction, 16 runs, resolution V (I = ABCDE): every main effect and two-way interaction is estimable, aliased only with three-way and higher interactions. Resolution III designs (for example 2^(5-2) in 8 runs) are not used for stage presence. If the catalog grows, re-apply the rule: up to 4 optional stages, full factorial (at most 16 runs); 5, a 2^(5-1) half fraction (16 runs, resolution V); 6, a 2^(6-1) half fraction (32 runs, resolution VI); 7 or more, screen in blocks of related stages with a confirmation run crossing the winners.
@@ -282,7 +308,7 @@ Every failure carries a path: `phase/stage/sub-check`, for example `implementati
 - **Handoff loss:** a plan or input artifact condensed away mid-`develop` shows up as grounding failures; pinned artifacts prevent it.
 - **Ping-pong:** a check and `develop` bouncing work; bounded by phase `max_rounds`, and every return is logged with its path.
 - **Budget starvation:** early stages drawing heavily from the pool leave `develop` short; visible from realized shares and bounded by stage caps.
-- **New gaming surface:** `test_author` lets the agent write tests that pass trivially; they never count toward verification. Tighter feedback in general raises the incentive to game visible checks, which is why rule 4 holds.
+- **New gaming surface:** `test_author` lets the agent write tests that pass trivially; they never count toward verification. Tighter feedback in general raises the incentive to game visible checks, which is why pipeline rule 4 holds.
 
 **v1 non-goals:** in-trial requirements or design phases, arbitrary DAGs or parallel branches, model-selected stages, multiple models per trial, sub-agents and nested sub-budgeted helper loops inside a stage (stage caps are the sub-budget mechanism: each stage fails fast at its cap without draining the others, and checks spend no tokens), runtime plugin loading.
 
@@ -300,7 +326,7 @@ The harness talks to one OpenAI-compatible endpoint per trial and treats everyth
 **Metering proxy**
 
 - Every arm, Quarry and both baselines, reaches the model only through the harness's metering proxy. Quarry's own client uses the same code path, so accounting is identical across arms.
-- The proxy logs every request and response to the event log, counts tokens from the server's reported usage, and enforces the budget pool: once the pool is spent it refuses further requests, and the trial ends as `budget_exhausted`. Baselines are therefore cut off by the same rule as Quarry instead of by mapped native limits.
+- The proxy logs every request and response to the event log, counts tokens from the server's reported usage, and enforces the token and step dimensions of the pool (a step is one model request, so the proxy can count steps for every arm): once either is spent it refuses further requests, and the trial ends as `budget_exhausted`. The tool CPU dimension is enforced by the supervisor from cgroup accounting, for every arm. Baselines are therefore cut off by the same rules as Quarry instead of by mapped native limits.
 - The proxy's logs are a ground-truth record for baselines that does not depend on their trajectory export.
 - It forwards only the inference paths the trial needs (chat completions, completions) and is the only model address reachable from the sandbox netns; vLLM admin and metrics endpoints are not reachable.
 - **Retries:** transport errors before any response bytes are retried with backoff, with the identical request and seed. A failure after partial generation re-samples on retry, so every retry is logged as a `retry` event with its reason. After three failed attempts the trial ends as `harness_error`.
@@ -321,7 +347,7 @@ Each model request is built fresh from fixed slots with explicit token budgets, 
 
 **Context assembler**
 
-- Slots: system prompt (including the stage role prompt), task spec, tool schemas, retrieved code, working notes, and trajectory history.
+- Slots: system prompt (including the stage role prompt), input artifacts (task statement and spec-level artifacts), tool schemas, retrieved code, working notes, and trajectory history.
 - Each slot has a token budget set in config; the assembler truncates or condenses to fit and logs what it dropped.
 - Prior-stage artifacts named in a stage's `context` field are placed in working notes and are exempt from condensation. Because pinned artifacts are never condensed, each is capped at `artifact_cap_tokens` when written: an oversized artifact is rejected back to its stage with the reason as a tool result, and the stage cannot exit until the artifact fits or its cap is spent.
 - Prompt templates are versioned files; the template hash is recorded per request.
@@ -347,15 +373,15 @@ Project state splits into a static layer shared by every trial on a task and a d
 
 | Layer | Holds | Implementation | Lifetime |
 | --- | --- | --- | --- |
-| Toolchain image | Compiler, CMake, Ninja, Qt/KF deps, clangd, clang-tidy | Podman image, pinned by digest | Per target repo |
+| Toolchain image | Compiler, the repo's build system (CMake and Ninja, or gbuild), Qt/KF deps, clangd, clang-tidy | Podman image, pinned by digest | Per target repo |
 | Static project state | Repo at task SHA (history stripped), prebuilt build tree, ccache, code indexes, clang-tidy baseline | overlayfs lower layer, keyed by SHA or SWHID | Per task, reused |
 | Dynamic project state | Working tree edits, incremental build output, test results | overlayfs upper layer on tmpfs | Per trial, snapshot then discard |
-| Sandbox | Process, network, and resource limits | systemd transient scope, per-trial netns, cgroup caps, allowlisted package proxy | Per trial |
+| Sandbox | Process, network, and resource limits | systemd transient scope with `Delegate=yes`, per-trial netns, cgroup caps, allowlisted package proxy | Per trial |
 
 - Prebuilding the static layer moves the expensive first build out of the trial, so trial cost reflects only the agent's incremental work.
 - At trial end the harness saves the final source-tree diff (build output excluded) and the build and test artifacts referenced by the event log, then drops the upper layer.
 - **Memory:** tmpfs pages are charged to the cgroup that writes them, so a large build could OOM-kill the trial. The tmpfs upper layer is size-limited below the cgroup memory cap with headroom, so the agent sees `ENOSPC` as a tool result (logged) before an OOM kill can happen. An OOM kill that still occurs is `harness_error` with subtype `oom` and is reviewed.
-- **Arm placement:** Quarry's supervisor runs outside the sandbox, and only its tool processes run inside. Baseline agent processes run inside the sandbox netns but in a sibling `agent` cgroup with its own caps, so the `tools` cgroup caps bind identically for every arm. Baseline agents (OpenHands, mini-SWE-agent) run in local workspace mode.
+- **Arm placement:** Quarry's supervisor runs outside the sandbox, and only its tool processes run inside. Baseline agent processes run inside the sandbox netns but in an `agent` cgroup that is a sibling of `tools`, with its own caps. The commands a baseline runs are placed in `tools/shell` (its command session is started there, so every child inherits the cgroup), so the `tools` caps and tool CPU metering bind identically for every arm. Baseline agents (OpenHands, mini-SWE-agent) run in local workspace mode.
 
 **Task isolation**
 
@@ -453,11 +479,11 @@ The pipeline and each agentic stage's loop are explicit state machines whose eve
 
 **Budget governor**
 
-- **One shared pool per trial.** Tokens, steps, and tool CPU-seconds are pooled. Each stage may draw at most its `cap` (a fraction of the pool, cumulative across rounds); budget a stage does not use stays in the pool for later stages. Caps may sum to more than 1. An early-exiting stage therefore never penalizes the stages after it.
+- **One shared pool per trial.** Tokens, steps, and tool CPU-seconds are pooled. Each agentic stage may draw at most its `cap` of each dimension (a fraction of the pool, cumulative across rounds); check stages draw tool CPU from the pool without a cap. Budget a stage does not use stays in the pool for later stages. Caps may sum to more than 1. An early-exiting stage therefore never penalizes the stages after it.
 - **Token unit:** `prompt_plus_completion`, the prompt and completion tokens the server reports, counted whether or not the prefix cache hit. Cached-token counts are logged but do not change the budget, so budgets do not depend on serving cache state.
 - **Wall clock is a safety cap, not a budget.** It depends on inference speed (speculative decoding, CUDA graphs, model size), so as a binding cap it would penalize slower models in cross-model comparisons. It is set generously; a wall-clock trip ends the trial as `budget_exhausted` with subtype `wall_clock`, is reported separately, and a cell with frequent wall-clock trips is rerun with a higher cap.
-- **Tool CPU budget.** Everything the agent's tools run (builds, tests, shell commands) is metered as one budget, `tool_cpu_seconds`, from the cgroup's CPU accounting, because under `bash_only` a shell `cmake` is indistinguishable from any other command. Config states it in build minutes and converts: `tool_cpu_seconds = minutes × cores × 60`. CPU-seconds are used instead of wall time because they are far less sensitive to host load, and a leaf edit served from ccache costs almost nothing. The wall-clock safety cap still catches hung processes.
-- **cgroup layout.** The trial runs in a systemd transient unit with `Delegate=yes`, so the harness owns the subtree. cgroup v2 allows processes only in leaves of a subtree with controllers enabled, so processes live only in leaves: `tools/build`, `tools/test`, `tools/shell` (and `agent` for baselines). The budget reads `cpu.stat` on `tools`, which sums its children; the leaves give an exact breakdown by kind.
+- **Tool CPU budget.** Everything the agent's tools run (builds, tests, shell commands) is metered as one budget, `tool_cpu_seconds`, from the cgroup's CPU accounting, because under `bash_only` a shell `cmake` is indistinguishable from any other command. Config states it in CPU-seconds, derived from an intuitive build-minute figure: `tool_cpu_seconds = minutes × cores × 60`. CPU-seconds are used instead of wall time because they are far less sensitive to host load, and a leaf edit served from ccache costs almost nothing. The wall-clock safety cap still catches hung processes.
+- **cgroup layout.** The trial runs in a systemd transient unit with `Delegate=yes`, so the harness owns the subtree. cgroup v2 allows processes only in leaves of a subtree with controllers enabled, so processes live only in leaves: `tools/build`, `tools/test`, `tools/shell`, plus the sibling `agent` leaf for baseline agent processes. The budget reads `cpu.stat` on `tools`, which sums its children; the leaves give an exact breakdown by kind.
 - **Host variance controls for measured runs.** Fixed core quota and matching `-j`; the trial pinned with `cpuset.cpus` to whole physical cores whose SMT siblings are left idle; vLLM's CPU threads pinned to separate cores, since vLLM shares the host; the CPU frequency governor set to `performance` (a host setup step, recorded in the manifest). Median core frequency and maximum package temperature are logged per trial, and null calibration measures whether frequency droop adds noise to `tool_cpu_seconds`.
 - **Budget signal (lever).** The agent does no token arithmetic: continuous counters are never shown, because self-managed budgets tend to cause premature exits.
   - Levels: `hidden` (no signal), `warn_75`, `warn_85`. At most one warning per stage, fired when the largest utilization ratio among stage tokens, trial tokens, and tool CPU crosses the mark. The warning names the binding limit (`stage_tokens`, `trial_tokens`, `tool_cpu`), and its text is a hashed template per tool interface and binding limit: token limits ask the agent to stop broad exploration and finalize; the CPU limit asks it to avoid wide rebuilds (and, under `bash_only`, to filter tests). The wall-clock safety cap is not part of the signal.
@@ -487,6 +513,9 @@ The pipeline and each agentic stage's loop are explicit state machines whose eve
   - Budget pool: the proxy refuses the first request past the pool, for every arm.
   - Task isolation: `git log --all` shows nothing after the task SHA; fail-to-pass tests are absent from the tree and every index; egress to a forge fails through both proxies.
   - CTest: an empty filter fails verification.
+  - Budget signal: at `hidden` no warning text ever reaches the model; at `warn_75` and `warn_85` exactly one warning fires per stage, at the first crossing of any limit.
+  - Arm placement: commands a baseline runs are charged to `tools/shell`, not `agent`.
+  - Automatic localization: it makes no model request.
 - **Leaks are measured, not ignored.** Where a level cannot be fully enforced (for example ad hoc test executables under harness test execution off), the conformance test quantifies the leak and each trial logs it, so the analysis can test whether the leak moves results.
 
 **Export gate**
@@ -510,7 +539,7 @@ Every trial produces one append-only event log, and all scoring happens offline 
 **Event log**
 
 - One JSONL file per trial, rolled up into SQLite per campaign for querying.
-- Event types: request, response, retry, tool call, tool result, edit applied or rejected, write attempt, condensation, budget tick, stuck flag, nudge, budget warning, gaming flag, phase enter, phase exit, stage enter, stage exit (with artifact hash), sub-check result, stage incomplete, return to develop (with path and round), ad hoc execution, terminal state.
+- Event types: request, response, retry, tool call, tool result, edit applied or rejected, write attempt, condensation, budget tick, stuck flag, nudge, budget warning, gaming flag, phase enter, phase exit, stage enter, stage exit (with artifact hash), sub-check result, stage incomplete, return to develop (with path and round), ad hoc execution, host sample (core frequency, package temperature), terminal state.
 - Each event carries trial ID, cell hash, trial hash, phase ID, stage ID, step number, a monotonic timestamp (ordering within a trial), a UTC wall-clock timestamp in RFC 3339 (ordering across trials and boots), and token counts.
 - The event schema is versioned and language-neutral (see Implementation language), so the Rust emitter and the Python analysis share one contract.
 
@@ -568,7 +597,7 @@ Data lives in four records, by when it is known. The manifest holds only what is
 
 **Efficiency metrics**
 
-- **Primary:** verified pass rate at a fixed token pool (Pipeline measurement rule 3).
+- **Primary:** verified pass rate at a fixed token pool (pipeline rule 3).
 - **Efficiency:** tokens per verified success, computed per cell as total pool tokens across all trials (failures included) divided by verified successes. Generated (completion) and consumed (prompt) tokens are reported separately, because generation is decode-bound and dominates time per token, while consumed tokens are largely prefix-cached.
 - **Frontier:** results are reported as pass rate against tokens. A lever that shifts the frontier improves the harness; a lever that only moves along it trades tokens for correctness, and is reported as such.
 - Wall clock is reported for information only; it follows from tokens and tool CPU on a fixed serving setup.
@@ -576,7 +605,7 @@ Data lives in four records, by when it is known. The manifest holds only what is
 **Headroom**
 
 - **Floor:** mini-SWE-agent on the same model, spec level, and pool.
-- **Practical ceiling:** pass@k with oracle selection (at least one of k independent `develop`-only trials verified), measured once per model and spec level on a task subset. Iterative feedback can exceed it, so it is not a hard bound, but when pass@1 is already close to pass@k, harness levers have little left to win and effort should go to spec level or the model.
+- **Practical ceiling:** pass@k with oracle selection (at least one of k independent `develop`-only trials verified, each at the full pool, unlike best-of-N where rollouts share one pool), measured once per model and spec level on a task subset. Iterative feedback can exceed it, so it is not a hard bound, but when pass@1 is already close to pass@k, harness levers have little left to win and effort should go to spec level or the model.
 - The gap between floor and ceiling is the budget every lever competes for, and lever effects are reported as a fraction of it alongside raw points.
 
 **Best-of-N calibration**
@@ -617,7 +646,7 @@ These are the candidate experimental factors; each maps to a config field, a cro
 | Context | History budget | small (32k), large (128k) | Yes | Grounding, budget |
 | Action | Tool interface | typed tools, bash-only | Yes (parent of edit format) | Format, retrieval |
 | Action | Edit format | search and replace (default), unified diff | Conditional: `typed` only | Format, syntax |
-| Verification | Build feedback (inside `develop`) | off, on | Yes (enforced by toolchain masking) | Syntax |
+| Verification | Build feedback (all agentic stages with `build`) | off, on | Yes (enforced by toolchain masking) | Syntax |
 | Verification | Build trigger | on request, after each edit | Conditional: build feedback on | Syntax, budget |
 | Verification | Harness test execution (`run_tests`, `ctest`) | off, on | Yes; ad hoc execution leak logged when build feedback is on | Generalization |
 | Pipeline | `test_author` stage | absent, present | Yes | Generalization |
@@ -631,9 +660,9 @@ These are the candidate experimental factors; each maps to a config field, a cro
 | Pipeline | Budget mode | fixed total, uncapped | Yes, but only `fixed_total` enters the primary analysis | Budget (cost attribution) |
 | Control | Budget signal | hidden, warn_75, warn_85 | Yes; best-of-N offline reconstruction requires `hidden` | Budget, loop |
 | Control | Stuck policy | terminate, nudge once | Yes (`develop` is always present) | Loop |
-| Control | Step budget | low, high | Yes | Budget |
+| Control | Step budget (the steps dimension of the pool) | low, high | Yes | Budget |
 
-- First campaigns should vary three or four crossable levers in a fractional factorial design at resolution V or higher (or a full factorial), with model held at one level, before crossing levers with models. Stage presence is screened with one 16-run half fraction at a fixed token pool and a fixed spec level (Pipeline measurement rules 2 and 5).
+- First campaigns should vary three or four crossable levers in a fractional factorial design at resolution V or higher (or a full factorial), with model held at one level, before crossing levers with models. Stage presence is screened with one 16-run half fraction at a fixed token pool and a fixed spec level (pipeline rules 2 and 5).
 - Cross condenser strategy with history budget; condenser effects shrink as the budget grows.
 - Tool interface and `plan` stage presence are the levers most likely to change sign between models, so include them in the cross-model check (Build Requirements §7.5).
 - Spec level is varied in its own campaigns, crossed with `plan` presence only below `L3`. Expect it to be the largest single effect.
@@ -667,7 +696,7 @@ Figures cited from external studies are marked [ref needed] until a source link 
 - [x] Default `budget_share` per stage and rollover: replaced by a shared pool with per-stage caps; unused budget stays in the pool (resolved Dec 2026; see Budget governor).
 - [ ] Should stages also have a minimum reserve held back for later stages, or are caps plus realized-share reporting enough to manage starvation?
 - [x] Per-repo clang-tidy profile for the `maintain` check: the upstream `.clang-tidy` where it exists (a fixed Quarry profile otherwise), scored as a delta against a baseline precomputed at the task SHA; the profile hash is recorded as a task attribute (resolved Dec 2026).
-- [ ] Which additional measurement rules surface during the first build (the pipeline rules are not exhaustive).
+- [ ] Which additional pipeline rules surface during the first build (the current rules are not exhaustive)?
 - [ ] Can targeted test selection be derived from CTest labels in KDE repos, or does it need a coverage map built per SHA?
 - [ ] Is clangd indexing fast enough to build per task SHA, or should indexes be shared across nearby SHAs?
 - [x] Default edit format for the first campaign: search and replace, with unified diff as the comparison arm (resolved Nov 2026; see Edit protocol).
