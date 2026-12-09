@@ -40,6 +40,8 @@ Each step: the control plane asks the context plane for a request, sends it to t
 | Lever, factor | A recorded config field that can change outcomes; "level" alone means one of its values |
 | Cell | One combination of lever levels in a design; identified by the cell hash |
 | Replicate | A repeated trial of the same task in the same cell, differing only in seed |
+| Admission | The validation a task must pass before entering the measured corpus (see Task admission) |
+| Gold canary | Final verification run on a task's gold patch, with no model, before and after each campaign |
 | Campaign | A designed set of cells run over a task set and analyzed together |
 | Spec level | `L0`, `L1`, `L2`, `L3_blind`, or `L3_oracle`: how much frozen upstream work a trial receives |
 | Input artifact | A frozen, hashed spec-level document authored before trials; described by a task artifact record |
@@ -390,6 +392,46 @@ Project state splits into a static layer shared by every trial on a task and a d
 - **Network:** the per-trial netns reaches only the metering proxy and the package proxy. The package proxy serves an explicit allowlist of package sources; it cannot reach forges (GitLab, GitHub, KDE Invent) or arbitrary hosts.
 - **Test files:** existing test files and test-registration CMake are mounted read-only at the filesystem layer, not merely refused by `edit_file`, so the restriction holds under `bash_only` and for baselines using their own tools. Write attempts are logged: from `EROFS` failures in tool results, and for processes outside harness tools through an audit or eBPF hook (mechanism chosen during the build, covered by conformance tests).
 
+## Task admission and test environment
+
+Final verification is only as trustworthy as the hidden tests. A task enters the measured corpus only after admission, which `cppbench` performs and the harness enforces: the harness refuses a task without a passing admission record matching the current toolchain image digest and environment profile. A new toolchain image means re-admission.
+
+**Admission checks**
+
+- **Both trees build** (pre-patch and gold-patched), under trial conditions: same cpuset, `-j`, and environment profile.
+- **Method-level test split.** New fail-to-pass tests are usually new methods in an existing test executable (QtTest slots, CppUnit methods). Withholding the whole binary would lose its pass-to-pass coverage, and applying the whole test diff would break the pre-patch build. Admission therefore splits the gold test diff at test-method granularity: only new or modified fail-to-pass methods are withheld, together with their declarations, `_data` slots, registration (`CPPUNIT_TEST`), and helpers used only by them. The withheld slice gets an ID. The agent's tree (and `run_tests`) is the pre-patch tree minus the slice; final verification applies the full test patch. If the withheld tree does not compile, the task is rejected.
+- **Pass-to-pass tests are measured on the agent's tree**, so a fail-to-pass test that cannot compile pre-patch cannot take its binary's pass-to-pass tests down with it.
+- **Fail-to-pass tests fail before the patch and pass after it; pass-to-pass tests pass both times.** A pre-patch failure is recorded per test as `assertion_fail` or `compile_error`. A `compile_error` is accepted only if its errors reference symbols the gold patch introduces, so unrelated breakage cannot pass as an expected failure.
+- **Stability:** k = 5 ordered runs plus one randomized-order run (`ctest --schedule-random`, or the adapter's equivalent), six executions per tree. A test that disagrees with itself in any run is flaky. A test that flakes 30% of the time is caught with probability above 83% by five runs; pass-to-pass tests run on both trees, which doubles their screening. A `compile_error` fail-to-pass test has its compile failure verified once pre-patch and gets the full six runs on the gold-patched tree.
+- **Quarantine:** a flaky pass-to-pass test is removed from the task's set and recorded with its flake count. A flaky fail-to-pass test is removed the same way; a task left with no stable fail-to-pass test is rejected.
+- **Timeouts:** per test, `max(10 × median duration, 10 s)`. The 10-second floor absorbs startup jitter from font caches, D-Bus, and software rendering under CPU quotas. A timeout is a failure.
+
+**Gold canaries**
+
+- Before and after every campaign, final verification runs strictly (no reruns) on every task's gold patch. It needs no model, so it is cheap, and it measures verification noise directly.
+- A pre-campaign canary failure blocks the task from the campaign.
+- A post-campaign failure marks the task `environment_drifted`: it is excluded from headline results, reported in a sensitivity note with and without drifted tasks, and its trial logs are kept.
+- A canary that fails strictly but passes under the final-verification rerun policy indicates a flaky test rather than drift; the task is queued for re-admission.
+
+**Environment profiles**
+
+Every profile shares: `TZ=UTC`, `LANG=C.UTF-8`, `HOME` and all `XDG_*` directories on the trial tmpfs (`XDG_RUNTIME_DIR` at mode 0700), a private `/tmp`, a private session bus via `dbus-run-session` (no system bus; tests that need one are rejected at admission), fonts pinned in the toolchain image, and no GPU: no `/dev/nvidia*` devices in the sandbox and `__GLX_VENDOR_LIBRARY_NAME=mesa`, so rendering is always llvmpipe. Tests that need the network fail consistently inside the netns and are rejected at admission. The agent's `run_tests`, final verification, admission, and canaries all use the task's profile.
+
+| Profile | Use | Settings |
+| --- | --- | --- |
+| `kde_xvfb_llvmpipe` | Default for KDE and Qt repos | Ephemeral `Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp` inside the trial namespaces, `QT_QPA_PLATFORM=xcb`, `LIBGL_ALWAYS_SOFTWARE=1`, `MESA_LOADER_DRIVER_OVERRIDE=llvmpipe` |
+| `kde_offscreen` | Repos whose own CI uses offscreen | `QT_QPA_PLATFORM=offscreen` |
+| `libreoffice_svp` | LibreOffice | `SAL_USE_VCLPLUGIN=svp` (headless VCL) |
+
+- Xvfb is used by default because under offscreen, X11-aware calls (`KX11Extras`, `QX11Info`) return nothing, window-exposure waits behave differently, and GL contexts often fail to initialize. Plain Xvfb has no window manager; if admission shows window-activation tests failing for that reason, a minimal window manager is added to the profile rather than rejecting the tasks.
+- Wayland-specific repos (KWin, Plasma Mobile) need a headless compositor profile and are out of scope for v1.
+- **LibreOffice test granularity:** each test maps to its `CppunitTest_<module>` gbuild target, run with `CPPUNIT_TEST_NAME` to isolate methods (exact name format to be confirmed when the adapter is built), with results and per-method durations parsed from the module's test log under `workdir/CppunitTest/`.
+
+**Records**
+
+- **Admission record (immutable):** keyed by task ID, toolchain digest, and environment profile. Holds k, the fail-to-pass and pass-to-pass lists, the withheld slice ID, admission quarantines with flake counts, the pre-patch failure mode per fail-to-pass test, test durations, and per-test timeouts.
+- **Corpus health log (append-only):** keyed by admission ID and campaign ID. Holds canary phase (`pre` or `post`) and result, post-admission quarantines, and suspension reasons. A task's effective test lists are the admission lists minus the quarantines in the log, and each run manifest records the log position at campaign start, so a rerun uses the same lists.
+
 ## Action plane
 
 The agent acts only through tools that return structured results, which keeps observations compact and makes failures classifiable. Each agentic stage sees only the subset of tools its `tools` field lists, and read-only stages run with the source tree mounted read-only.
@@ -437,6 +479,7 @@ Verification is where most harness levers live: cheap checks run often during th
 
 **Test oracle**
 
+- Tests run in the task's environment profile, on the agent's tree with the withheld slice removed (see Task admission).
 - In-pipeline: the `test_run` check stage runs targeted tests selected from changed files (CTest labels or a precomputed coverage map), using agent-visible tests only: existing pass-to-pass tests plus any `test_author` tests.
 - **Harness test execution off:** the `run_tests` tool is removed and `ctest` is masked in the agent shell. When build feedback is on, the agent can still compile and run an ad hoc executable; that cannot be prevented without removing the build, so the harness logs every executable the agent shell launches from the build tree, and the leak is reported per trial.
 - **Interaction with build feedback:** with build feedback off and `run_tests` on, `run_tests` reports a test target that fails to build as `did_not_build` with no diagnostics, so compiler feedback does not leak through the test path.
@@ -447,6 +490,8 @@ Verification is where most harness levers live: cheap checks run often during th
 - Always runs after the last present stage; not a stage and not removable.
 - Builds exactly the deliverable in a fresh overlay: take the saved source-tree diff, apply it to a new upper layer over the static lower layer, restore pristine test files and pristine test-registration CMake, then build and run the task's designated fail-to-pass and pass-to-pass tests. The agent's build tree, `CMakeCache.txt`, `build.ninja`, and ccache writes never reach final verification.
 - Every designated test ID must appear in the results; a missing test fails verification.
+- The designated tests are the admission lists minus the quarantines in the corpus health log at the manifest's recorded position.
+- **Rerun on failure only.** If every test passes on the first attempt, the trial is verified with no reruns. A build or compile failure fails immediately, since it is deterministic. A runtime test failure is rerun, failing tests only, up to two more times, each in a fresh process and environment state; the test passes only if both reruns pass. A trial verified this way is `verified_success` with `verified_with_rerun` and the flaked test IDs logged, and the flake counts feed corpus maintenance. Because reruns can also mask an intermittent bug the agent introduced, results are reported with and without rerun-verified trials.
 - Because verification runs on the saved diff, the export bundle is exactly what was verified.
 
 **Gaming detector**
@@ -513,6 +558,8 @@ The pipeline and each agentic stage's loop are explicit state machines whose eve
   - Budget pool: the proxy refuses the first request past the pool, for every arm.
   - Task isolation: `git log --all` shows nothing after the task SHA; fail-to-pass tests are absent from the tree and every index; egress to a forge fails through both proxies.
   - CTest: an empty filter fails verification.
+  - Environment profiles: each profile's variables, private bus, private `/tmp`, and isolated `XDG_*` directories are in place; no NVIDIA device or vendor library is reachable; a GL context reports llvmpipe.
+  - Rerun policy: a scripted flaky test is recovered only when both reruns pass; a compile failure is never rerun.
   - Budget signal: at `hidden` no warning text ever reaches the model; at `warn_75` and `warn_85` exactly one warning fires per stage, at the first crossing of any limit.
   - Arm placement: commands a baseline runs are charged to `tools/shell`, not `agent`.
   - Automatic localization: it makes no model request.
@@ -558,18 +605,20 @@ Every trial produces one append-only event log, and all scoring happens offline 
 
 **Records**
 
-Data lives in four records, by when it is known. The manifest holds only what is known before the trial starts; outcomes come from the event log, which stays the source of truth.
+Data lives in these records, by when it is known. The manifest holds only what is known before the trial starts; outcomes come from the event log, which stays the source of truth.
 
 | Record | Lifetime | Holds |
 | --- | --- | --- |
 | Task artifact record | One per authored artifact, stored with the task | Level, access flags, gold similarity (ROUGE-L, AST overlap), symbol-leak failures, literal flags, regeneration count, `spec_gap_count`, `persistent_leak`, artifact hash, `calibration_record_id` of the validator that judged it |
 | Calibration record | One per validator prompt version | Validator prompt hash, κ, rater mode (`single_human` or `dual_human`), few-shot source split (always dev), held-out sample size and split (always eval) |
 | Run manifest | One per trial, written before it starts | Configuration and references (below) |
+| Admission record | One per task, toolchain digest, and environment profile; immutable | See Task admission |
+| Corpus health log | Append-only, per admission and campaign | Gold canary results, post-admission quarantines, suspensions |
 | Event log and derived rollup | One per trial, append-only; the rollup is recomputed from the log | Everything that happens: budget warnings with binding limit and template hash, usage by stage and by CPU leaf, terminal state, premature finish, `recovered_after_warning`, plan drift, frequency and temperature |
 
 **Run manifest**
 
-- Written at trial start: harness git SHA, conformance suite SHA, cell hash, trial hash, full config (including the pipeline spec, stage caps, budget pool, `budget_signal` mode, and the hash of the warning template set), model ID, quantization, and weights revision, serving image digest and the server-reported settings listed under the inference plane, toolchain image digest, repo SHA or SWHID, task split, history-stripping and fail-to-pass withholding confirmation, seed, prompt template hashes, spec level, the IDs and hashes of every task artifact record the trial consumes and their calibration record IDs, core quota, `-j`, cpuset, CPU governor, and wall-clock safety cap.
+- Written at trial start: harness git SHA, conformance suite SHA, cell hash, trial hash, full config (including the pipeline spec, stage caps, budget pool, `budget_signal` mode, and the hash of the warning template set), model ID, quantization, and weights revision, serving image digest and the server-reported settings listed under the inference plane, toolchain image digest, repo SHA or SWHID, task split, history-stripping and fail-to-pass withholding confirmation, seed, prompt template hashes, spec level, the IDs and hashes of every task artifact record the trial consumes and their calibration record IDs, the admission record ID, environment profile, withheld slice ID, and corpus health log position, core quota, `-j`, cpuset, CPU governor, and wall-clock safety cap.
 - Sufficient to rerun any trial and to drop trials whose manifest shows drift.
 
 **Plan drift**
@@ -712,7 +761,9 @@ Figures cited from external studies are marked [ref needed] until a source link 
 - [x] Is the agent shown its remaining budget? No continuous counter; a single threshold warning is a lever (resolved Dec 2026; see Budget governor).
 - [x] Which expected values in `L1` count as observable behavior, and who adjudicates borderline cases? The L1 boundary table and symbol gate decide most cases; the calibrated validator decides the rest; humans adjudicate only the calibration sample (resolved Dec 2026; see Authoring pipelines).
 - [x] Default `budget_signal` threshold, and does the warning cover build cost? Campaign default `hidden`; the threshold is chosen by ablation on pass rate and tokens per success with a premature-finish guardrail; one warning covers stage tokens, trial tokens, and tool CPU (resolved Dec 2026; see Budget governor).
-- [ ] LibreOffice build and test adapter: gbuild targets, CppUnit test selection, how `compile_commands.json` is generated, and the verified public-header glob list for the symbol gate.
+- [ ] LibreOffice adapter, remaining parts: how `compile_commands.json` is generated, the exact `CPPUNIT_TEST_NAME` format, the randomized-order equivalent of `--schedule-random`, and the verified public-header glob list for the symbol gate (environment profile and target mapping decided; see Task admission).
+- [x] How are flaky tests and the KDE test environment handled? Admission with method-level splitting and k = 5 plus one shuffled run, gold canaries, rerun-on-failure in final verification, and Xvfb as the KDE default profile (resolved Dec 2026; see Task admission).
+- [ ] Do KDE window-activation tests need a window manager in the Xvfb profile? Decided by the first admission runs.
 - [ ] Does frequency droop add measurable noise to `tool_cpu_seconds` under the variance controls, or is logging it enough?
 - [ ] Which mechanism detects write attempts on read-only mounts by processes outside harness tools: audit rules or an eBPF hook?
 - [ ] Does vLLM offer a batch-invariant serving mode that would allow concurrent measured trials without changing outputs, and is the throughput gain worth the validation cost?
