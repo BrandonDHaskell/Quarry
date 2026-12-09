@@ -97,7 +97,7 @@ The two-language split is not free: it adds a schema contract and cross-language
 
 **First milestone.** Two timeboxed slices on `polyfetch`, each recording time-to-working and defects found:
 
-1. **Trial lifecycle:** mount the overlay, create the cgroup and netns, run `build` with a timeout that kills the full process tree, emit events, tear down.
+1. **Trial lifecycle:** start a rootless container with no network over a read-only snapshot and a per-trial upper layer, run `build` through `podman exec` with a timeout that kills the full process tree, emit events, tear down.
 2. **Lever churn:** add one new check stage end to end: config field, hash, events, conformance test, and the Python analysis reading it. This slice measures the risk that matters most for a research instrument and calibrates the afternoon tripwire.
 
 ## Model roles (adopted, Dec 2026)
@@ -115,7 +115,7 @@ The two-language split is not free: it adds a schema contract and cross-language
 
 | When | Role | Output |
 | --- | --- | --- |
-| Before trials | Author task specs and the spec-level input artifacts (`L1` acceptance criteria, `L2` design note, `L3_blind` and `L3_oracle` plans; see Authoring pipelines); triage mined tasks | Versioned, hashed artifacts stored with the task |
+| Before trials | Author task specs and the spec-level input artifacts (`L1` acceptance criteria, `L2` design note, `L3_blind` and `L3_oracle` plans; see Authoring pipelines); triage mined tasks. Runs on the egress gateway as `quarry-author` (see Deployment and security) | Versioned, hashed artifacts stored with the task |
 | Between campaigns | Propose lever designs; read failure-class distributions; suggest the next screening run | Proposals Brandon accepts or rejects; nothing automatic |
 | After trials, export path only | Architecture and security review of candidate patches before human review | Advisory notes in the review station |
 | Never | Decide `verified_success`; label the classifier agreement sample; write commit or MR text | n/a |
@@ -330,7 +330,7 @@ The harness talks to one OpenAI-compatible endpoint per trial and treats everyth
 - Every arm, Quarry and both baselines, reaches the model only through the harness's metering proxy. Quarry's own client uses the same code path, so accounting is identical across arms.
 - The proxy logs every request and response to the event log, counts tokens from the server's reported usage, and enforces the token and step dimensions of the pool (a step is one model request, so the proxy can count steps for every arm): once either is spent it refuses further requests, and the trial ends as `budget_exhausted`. The tool CPU dimension is enforced by the supervisor from cgroup accounting, for every arm. Baselines are therefore cut off by the same rules as Quarry instead of by mapped native limits.
 - The proxy's logs are a ground-truth record for baselines that does not depend on their trajectory export.
-- It forwards only the inference paths the trial needs (chat completions, completions) and is the only model address reachable from the sandbox netns; vLLM admin and metrics endpoints are not reachable.
+- It forwards only the inference paths the trial needs (chat completions, completions) and is the only route to the model from inside a trial container, as a bind-mounted unix socket (see Deployment and security); vLLM admin and metrics endpoints are not reachable.
 - **Retries:** transport errors before any response bytes are retried with backoff, with the identical request and seed. A failure after partial generation re-samples on retry, so every retry is logged as a `retry` event with its reason. After three failed attempts the trial ends as `harness_error`.
 
 **Inference config**
@@ -376,21 +376,79 @@ Project state splits into a static layer shared by every trial on a task and a d
 | Layer | Holds | Implementation | Lifetime |
 | --- | --- | --- | --- |
 | Toolchain image | Compiler, the repo's build system (CMake and Ninja, or gbuild), Qt/KF deps, clangd, clang-tidy | Podman image, pinned by digest | Per target repo |
-| Static project state | Repo at task SHA (history stripped), prebuilt build tree, ccache, code indexes, clang-tidy baseline | overlayfs lower layer, keyed by SHA or SWHID | Per task, reused |
-| Dynamic project state | Working tree edits, incremental build output, test results | overlayfs upper layer on tmpfs | Per trial, snapshot then discard |
-| Sandbox | Process, network, and resource limits | systemd transient scope with `Delegate=yes`, per-trial netns, cgroup caps, allowlisted package proxy | Per trial |
+| Static project state | Repo at task SHA (history stripped), prebuilt build tree, ccache, code indexes, clang-tidy baseline | Read-only btrfs snapshot used as the overlay lower layer, keyed by SHA or SWHID | Per task, reused |
+| Dynamic project state | Working tree edits, incremental build output, test results | Overlay upper layer in a per-trial btrfs subvolume with a qgroup size limit | Per trial, snapshot then discard |
+| Sandbox | Process, network, and resource limits | Rootless Podman container as `quarry` (agent uid 10001, a host sub-UID), `--network=none`, cgroup limits through `quarry`'s delegated user manager | Per trial |
 
 - Prebuilding the static layer moves the expensive first build out of the trial, so trial cost reflects only the agent's incremental work.
 - At trial end the harness saves the final source-tree diff (build output excluded) and the build and test artifacts referenced by the event log, then drops the upper layer.
-- **Memory:** tmpfs pages are charged to the cgroup that writes them, so a large build could OOM-kill the trial. The tmpfs upper layer is size-limited below the cgroup memory cap with headroom, so the agent sees `ENOSPC` as a tool result (logged) before an OOM kill can happen. An OOM kill that still occurs is `harness_error` with subtype `oom` and is reviewed.
-- **Arm placement:** Quarry's supervisor runs outside the sandbox, and only its tool processes run inside. Baseline agent processes run inside the sandbox netns but in an `agent` cgroup that is a sibling of `tools`, with its own caps. The commands a baseline runs are placed in `tools/shell` (its command session is started there, so every child inherits the cgroup), so the `tools` caps and tool CPU metering bind identically for every arm. Baseline agents (OpenHands, mini-SWE-agent) run in local workspace mode.
+- **Upper layer and memory:** the upper layer lives on disk, in a per-trial btrfs subvolume with a qgroup size limit, not on tmpfs. tmpfs pages are charged to the container's memory cgroup and cannot be reclaimed, so a large build on a tmpfs upper layer would be OOM-killed before it saw `ENOSPC`. On disk, written pages are reclaimable page cache, and the qgroup returns a clean `ENOSPC` to the agent as a tool result (logged). An OOM kill that still occurs is `harness_error` with subtype `oom` and is reviewed. `/tmp` and the profile's `HOME` and `XDG_*` directories are small container tmpfs mounts, counted in the memory limit.
+- **Arm placement:** Quarry's supervisor runs outside the container, and only its tool processes run inside, through `podman exec`. Baseline agents (OpenHands, mini-SWE-agent) run inside the trial container in local workspace mode, reaching the model through the unix-socket route (see Deployment and security), so their commands share the container's limits and CPU metering with Quarry's tools. The agent loop's own CPU is subtracted from the tool CPU budget (see Budget governor).
 
 **Task isolation**
 
 - **Git history:** for mined tasks, history after the task SHA is stripped and all remotes are removed, so `git log --all` cannot reveal the upstream fix.
 - **Fail-to-pass tests:** withheld from the working tree and from every index (clangd, ripgrep, fastembed). They exist only in the final verification overlay.
-- **Network:** the per-trial netns reaches only the metering proxy and the package proxy. The package proxy serves an explicit allowlist of package sources; it cannot reach forges (GitLab, GitHub, KDE Invent) or arbitrary hosts.
-- **Test files:** existing test files and test-registration CMake are mounted read-only at the filesystem layer, not merely refused by `edit_file`, so the restriction holds under `bash_only` and for baselines using their own tools. Write attempts are logged: from `EROFS` failures in tool results, and for processes outside harness tools through an audit or eBPF hook (mechanism chosen during the build, covered by conformance tests).
+- **Network:** trial containers have no network (`--network=none`): only loopback, plus the metering-proxy socket for baseline arms. There is no package proxy in the trial path, so nothing in a trial can reach a forge or any other host.
+- **Test files:** existing test files and test-registration CMake are mounted read-only at the filesystem layer, not merely refused by `edit_file`, so the restriction holds under `bash_only` and for baselines using their own tools. Write attempts are logged from `EROFS` failures in tool results. The harness is rootless and can use neither audit rules nor eBPF, so attempts by background processes the agent detached go unlogged; they still fail.
+
+## Deployment and security
+
+The operational setup is in the isolation runbook (`docs/implementation/isolation-runbook.md`); this section states the design it implements.
+
+**Hosts and roles**
+
+| Role | Runs | Holds |
+| --- | --- | --- |
+| Trial host | vLLM (root-managed Docker, loopback only), the harness as `quarry`, trial containers | Model weights, corpus, static layers, logs and records |
+| Egress gateway | Allowlisting forward proxy, monitoring of the trial host, jump host, `quarry-author` (Claude-side tooling) | The Anthropic API key, proxy logs |
+| Operator station | The operator's interactive sessions | The operator's credentials |
+
+In Agentic Mode the trial host runs headless and is reached only through the egress gateway and the operator station. Hosts appear in the repo by role only; the maintainer's host-specific setup is kept out of version control (see the isolation runbook).
+
+**No measured path crosses the network.** Trial tool calls, inference, and final verification all stay on the trial host: trial containers have no network, and the harness reaches vLLM over loopback. Claude-side authoring crosses the network but finishes before trials start (frozen artifacts). Downloads (weights, images, mirror refreshes) cross it but are not timed. The link to the egress gateway can therefore slow setup but cannot change a result.
+
+**Threat model**
+
+- **Adversaries:** a goal-seeking agent that games its reward (tampering with verification, logs, accounting, or hidden tests, or finding the fix elsewhere); accidental destruction (`rm -rf`, runaway builds); untrusted code (mined repos' build scripts and tests, baseline agents and their dependencies, prompt injection in issue text). A determined external attacker is not the primary adversary, but the controls below also limit one.
+- **Assets, ranked:** measurement integrity; host secrets (SSH keys, API tokens, forge credentials); host integrity (the operator's home, other projects, the Docker daemon, vLLM and weights); local services (MySQL, vLLM endpoints, the LAN); availability.
+
+**Boundaries on the trial host, outermost first**
+
+1. **Account.** The harness runs as `quarry`: no password, no `sudo`, no `docker` group (which is root-equivalent), no access to the operator's home (mode 700). Code crosses between the operator and `quarry` only through one-way handoff directories, each with one writer.
+2. **User namespace.** Agent code runs as uid 10001 in rootless Podman, which maps to a host sub-UID that owns nothing.
+3. **Container.** `--network=none`, all capabilities dropped, `no-new-privileges`, read-only image, pids, memory, and CPU limits, test files bind-mounted read-only, no secrets, no host environment, no sockets. Only the environment profile's declared variables are passed, and their hash is in the manifest.
+4. **Network.** nftables on the trial host limits packets owned by `quarry` and by its sub-UID range to loopback and the proxy on the egress gateway. Matching the sub-UID range matters: a process escaping a container lands as a sub-UID in the host network namespace, outside a rule that names only `quarry`.
+
+**Measurement integrity controls**
+
+- The event log, records, metering proxy, and supervisor run as `quarry` outside every container; nothing inside a container has a write path to them.
+- **Static layers are read-only btrfs snapshots.** The snapshot is chowned to the agent's sub-UID (needed for overlay copy-up), then frozen with `btrfs subvolume snapshot -r`, which even its owner cannot modify. Each trial checks the read-only property at start, which is cheap; a content hash per campaign is the backstop.
+- Before final verification the trial container is removed (killing every process in it), and verification runs in a new container on a fresh upper layer.
+- The harness is never a target of its own runs: no intake repository exists for the Quarry repo.
+
+**Egress**
+
+- Every Internet request on the automated side goes through an allowlisting forward proxy (HTTP and HTTPS `CONNECT`) on the egress gateway. It accepts connections only from the trial host, allows a short host list (model hub and its CDN hosts, container registries, Debian mirrors for image builds, the KDE and LibreOffice forges for mirror refreshes), and logs every request. Denials, and the egress-drop kernel log on the trial host, feed the egress gateway's monitoring.
+- **It fails closed:** if the egress gateway is down, downloads stop; trials are unaffected because they never use it.
+- Trials use no package proxy: dependencies are baked into the toolchain image and static layer, and a task that fetches at build time is pre-fetched into its static layer or rejected at admission. Build-time caches (apt for image builds, model downloads) live on the trial host as `quarry` and fetch through the proxy, so bulk data crosses the network once.
+- A gateway with a single network link forwards on the same link it receives on, so large transfers cost twice the link time; the gateway's proxy side should be wired.
+
+**Inference endpoint**
+
+- vLLM listens on the trial host's loopback only, from a root-managed Docker unit with weights mounted read-only and hub downloads disabled. Any network on which vLLM is reachable other than loopback (for example its Docker bridge) never hosts a trial or a baseline: every arm reaches the model only through the metering proxy.
+- Baselines inside a `--network=none` container reach the proxy through a unix socket bind-mounted into the container and a small forwarder in the toolchain image that listens on the container's loopback. Quarry's own arm needs no route: inference runs outside the container and tools run through `podman exec`.
+
+**Claude-side tooling and the API key**
+
+- Claude-side tooling (spec authoring, the `L1` validator, export-path review) runs on the egress gateway as `quarry-author`, so the key never exists on the machine that runs untrusted code. The key is a systemd credential (`LoadCredentialEncrypted=`) for a oneshot unit with full systemd hardening; the account's own egress is restricted to the Anthropic API through the local proxy.
+- **Split:** model calls run on the egress gateway; the deterministic authoring gates (clang AST, symbol and literal checks) run on the trial host in containers, since they need the toolchain and build tree and no key.
+- **Handoff:** the trial host writes authoring input bundles (task statement, pre-patch context, gold tests, and the gold patch only for `L3_oracle`). A transfer account on the egress gateway (`quarry-sync`, which holds no API key) pulls them and pushes artifacts back over SSH to a transfer account on the trial host (`quarry-xfer`), each direction a separate key with a forced, single-direction `rrsync` command. `quarry-author` itself never opens a network connection except to the local proxy. Artifacts land in a directory `quarry` can read but not write.
+- **Co-tenancy on the gateway.** Any other service on the gateway that processes Internet content runs in its own account, ideally a rootless container, with no access to `quarry-author`'s state or the credential store. The residual risk is a kernel exploit on the gateway through such a service, which would expose both the key and the firewall, so the gateway runs as few Internet-facing services as possible.
+
+**Session hygiene.** While agents run, the operator keeps nothing live on the trial host beyond an SSH shell: no desktop session, no unlocked keyring, no forwarded SSH agent, no IDE backends, and Wi-Fi off so the only outbound path is the wired link. The run manifest records the active systemd target.
+
+**Residual risk.** A kernel exploit beats every container-level boundary, and unprivileged user namespaces widen the kernel's attack surface. Keeping the host kernels current is part of the control; a microVM per trial is the next isolation tier if that risk becomes unacceptable.
 
 ## Task admission and test environment
 
@@ -527,9 +585,9 @@ The pipeline and each agentic stage's loop are explicit state machines whose eve
 - **One shared pool per trial.** Tokens, steps, and tool CPU-seconds are pooled. Each agentic stage may draw at most its `cap` of each dimension (a fraction of the pool, cumulative across rounds); check stages draw tool CPU from the pool without a cap. Budget a stage does not use stays in the pool for later stages. Caps may sum to more than 1. An early-exiting stage therefore never penalizes the stages after it.
 - **Token unit:** `prompt_plus_completion`, the prompt and completion tokens the server reports, counted whether or not the prefix cache hit. Cached-token counts are logged but do not change the budget, so budgets do not depend on serving cache state.
 - **Wall clock is a safety cap, not a budget.** It depends on inference speed (speculative decoding, CUDA graphs, model size), so as a binding cap it would penalize slower models in cross-model comparisons. It is set generously; a wall-clock trip ends the trial as `budget_exhausted` with subtype `wall_clock`, is reported separately, and a cell with frequent wall-clock trips is rerun with a higher cap.
-- **Tool CPU budget.** Everything the agent's tools run (builds, tests, shell commands) is metered as one budget, `tool_cpu_seconds`, from the cgroup's CPU accounting, because under `bash_only` a shell `cmake` is indistinguishable from any other command. Config states it in CPU-seconds, derived from an intuitive build-minute figure: `tool_cpu_seconds = minutes × cores × 60`. CPU-seconds are used instead of wall time because they are far less sensitive to host load, and a leaf edit served from ccache costs almost nothing. The wall-clock safety cap still catches hung processes.
-- **cgroup layout.** The trial runs in a systemd transient unit with `Delegate=yes`, so the harness owns the subtree. cgroup v2 allows processes only in leaves of a subtree with controllers enabled, so processes live only in leaves: `tools/build`, `tools/test`, `tools/shell`, plus the sibling `agent` leaf for baseline agent processes. The budget reads `cpu.stat` on `tools`, which sums its children; the leaves give an exact breakdown by kind.
-- **Host variance controls for measured runs.** Fixed core quota and matching `-j`; the trial pinned with `cpuset.cpus` to whole physical cores whose SMT siblings are left idle; vLLM's CPU threads pinned to separate cores, since vLLM shares the host; the CPU frequency governor set to `performance` (a host setup step, recorded in the manifest). Median core frequency and maximum package temperature are logged per trial, and null calibration measures whether frequency droop adds noise to `tool_cpu_seconds`.
+- **Tool CPU budget.** Everything the agent's tools run (builds, tests, shell commands) is metered as one budget, `tool_cpu_seconds`, from the trial container cgroup's CPU accounting, because under `bash_only` a shell `cmake` is indistinguishable from any other command. Config states it in CPU-seconds, derived from an intuitive build-minute figure: `tool_cpu_seconds = minutes × cores × 60`. CPU-seconds are used instead of wall time because they are far less sensitive to host load, and a leaf edit served from ccache costs almost nothing. The wall-clock safety cap still catches hung processes.
+- **Accounting under Podman.** `quarry`'s user manager is delegated the `cpu`, `cpuset`, `io`, `memory`, and `pids` controllers, and each trial container gets its own cgroup. `podman exec` places every command in that one cgroup, so the budget reads the container cgroup's `cpu.stat`. The breakdown by kind (build, test, shell) comes from a small in-container launcher that records each command's child CPU usage (`getrusage`); processes the agent detaches from their parent appear only in the total. For baseline arms, the agent loop's own CPU is read from its `/proc` stat and subtracted, so only the commands it runs count against the budget.
+- **Host variance controls for measured runs.** Fixed core quota (`--cpus`) and matching `-j`; the trial pinned with `--cpuset-cpus` to whole physical cores whose SMT siblings are left idle; vLLM's container pinned to separate cores with `--cpuset-cpus`, since vLLM shares the host; the CPU frequency governor set to `performance` (a host setup step, recorded in the manifest). Median core frequency and maximum package temperature are logged per trial, and null calibration measures whether frequency droop adds noise to `tool_cpu_seconds`.
 - **Budget signal (lever).** The agent does no token arithmetic: continuous counters are never shown, because self-managed budgets tend to cause premature exits.
   - Levels: `hidden` (no signal), `warn_75`, `warn_85`. At most one warning per stage, fired when the largest utilization ratio among stage tokens, trial tokens, and tool CPU crosses the mark. The warning names the binding limit (`stage_tokens`, `trial_tokens`, `tool_cpu`), and its text is a hashed template per tool interface and binding limit: token limits ask the agent to stop broad exploration and finalize; the CPU limit asks it to avoid wide rebuilds (and, under `bash_only`, to filter tests). The wall-clock safety cap is not part of the signal.
   - **Campaign default is `hidden`.** It keeps the spec-level and stage comparisons free of warning effects, matches the baselines (the proxy cuts them off without warning), and keeps best-of-N offline reconstruction valid. `warn_75` and `warn_85` run as a dedicated ablation.
@@ -556,12 +614,13 @@ The pipeline and each agentic stage's loop are explicit state machines whose eve
   - Retrieval `none`: the retrieved-code slot is empty and no index is mounted.
   - History budget: the assembler never emits a request over the slot budgets.
   - Budget pool: the proxy refuses the first request past the pool, for every arm.
-  - Task isolation: `git log --all` shows nothing after the task SHA; fail-to-pass tests are absent from the tree and every index; egress to a forge fails through both proxies.
+  - Task isolation: `git log --all` shows nothing after the task SHA; fail-to-pass tests are absent from the tree and every index; the container has no network interface but loopback.
   - CTest: an empty filter fails verification.
   - Environment profiles: each profile's variables, private bus, private `/tmp`, and isolated `XDG_*` directories are in place; no NVIDIA device or vendor library is reachable; a GL context reports llvmpipe.
   - Rerun policy: a scripted flaky test is recovered only when both reruns pass; a compile failure is never rerun.
   - Budget signal: at `hidden` no warning text ever reaches the model; at `warn_75` and `warn_85` exactly one warning fires per stage, at the first crossing of any limit.
-  - Arm placement: commands a baseline runs are charged to `tools/shell`, not `agent`.
+  - Arm placement: commands a baseline runs are charged to the tool CPU budget, and its agent loop's own CPU is subtracted.
+  - Isolation: the runbook's verification checklist passes (sub-UID mapping, no network, no host homes or sockets, no secrets in the environment, no capabilities, pids and memory limits hold, writes are ephemeral, the static snapshot is read-only).
   - Automatic localization: it makes no model request.
 - **Leaks are measured, not ignored.** Where a level cannot be fully enforced (for example ad hoc test executables under harness test execution off), the conformance test quantifies the leak and each trial logs it, so the analysis can test whether the leak moves results.
 
@@ -730,7 +789,7 @@ Two external agents bracket Quarry: one minimal, one full-featured, both run und
 - Baselines receive the same input artifacts at the same spec level as Quarry.
 - Each baseline gets an adapter that translates its native trajectory into the Quarry event schema, cross-checked against the proxy log, so one classifier scores all arms. Baseline trajectories are recorded as a single `develop` stage in the `implementation` phase.
 - Budget cutoffs are enforced by the metering proxy for every arm, not mapped from each agent's native step or cost limits.
-- Baseline agent processes run in the sibling `agent` cgroup (see Environment plane), so the tool cgroup caps bind identically for every arm.
+- Baseline agents run inside the trial container and reach the model through the unix-socket route; the commands they run are metered like Quarry's tools, with the agent loop's own CPU subtracted (see Environment plane).
 - Final verification and the gaming detector run outside the agent, so baselines are verified exactly like Quarry.
 - A cppbench adapter for the OpenHands evaluation pipeline doubles as an adoption path for the published corpus.
 
@@ -765,5 +824,8 @@ Figures cited from external studies are marked [ref needed] until a source link 
 - [x] How are flaky tests and the KDE test environment handled? Admission with method-level splitting and k = 5 plus one shuffled run, gold canaries, rerun-on-failure in final verification, and Xvfb as the KDE default profile (resolved Dec 2026; see Task admission).
 - [ ] Do KDE window-activation tests need a window manager in the Xvfb profile? Decided by the first admission runs.
 - [ ] Does frequency droop add measurable noise to `tool_cpu_seconds` under the variance controls, or is logging it enough?
-- [ ] Which mechanism detects write attempts on read-only mounts by processes outside harness tools: audit rules or an eBPF hook?
+- [x] Which mechanism detects write attempts by processes outside harness tools? Neither audit nor eBPF is available to a rootless harness; attempts are logged from `EROFS` in tool results, and detached processes' attempts go unlogged but fail (resolved Dec 2026; see Task isolation).
+- [x] Security architecture: dedicated `quarry` account, rootless containers with no network, sub-UID-aware egress rules, read-only static snapshots, egress through an allowlisting proxy on the egress gateway, and the API key on the egress gateway only (resolved Dec 2026; see Deployment and security).
+- [ ] What is the "VM network" on which inference was described as listening? No VM network exists on the trial host today; the doc's rule (no trial or baseline on any network that reaches vLLM except through the metering proxy) holds either way.
+- [ ] Confirm that rootless Podman launched from the harness's system unit places containers under `quarry`'s user manager (it likely needs `DBUS_SESSION_BUS_ADDRESS` set), and that `newuidmap` is setuid on the install.
 - [ ] Does vLLM offer a batch-invariant serving mode that would allow concurrent measured trials without changing outputs, and is the throughput gain worth the validation cost?
