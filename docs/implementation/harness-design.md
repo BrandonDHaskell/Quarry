@@ -1,0 +1,559 @@
+# Quarry Harness Design
+
+Oct 8, 2026 · revised Dec 8, 2026 · @Brandon
+
+## Purpose and scope
+
+The Quarry harness is the private `harness` package that drives a model through C++ tasks from `cppbench` and records everything needed to explain why each trial succeeded or failed. Its research job is to make harness levers measurable, not to rank models.
+
+**In scope:** context assembly, retrieval, tools, sandboxed project state, build and test verification, loop control, a phased pipeline of agent stages modeled on the software development lifecycle, export gating, and trajectory measurement.
+
+**Out of scope:** model weights and serving. The model is a swappable OpenAI-compatible endpoint served by vLLM. The harness records inference settings as experiment factors but does not own the model.
+
+**Design principles**
+
+- **Verification is cheaper than generation.** Every lever should exploit cheap checks (compile, targeted tests, diff inspection) before spending more tokens.
+- **Every lever is a factor.** Anything that can change an outcome is an immutable, recorded config value so pyDOE3 designs can vary it and the analysis can attribute effects.
+- **Every lever is tested, nothing is assumed.** Each level of each lever has automated conformance tests proving it does what the config claims, and a level without a passing conformance result cannot be used in a campaign. Where a level cannot be fully enforced, the conformance test measures the leak and every trial logs it (see Lever conformance).
+- **The event log is the source of truth.** Classification, metrics, and replays read the log; nothing is scored from live state.
+- **Isolation is constant across arms.** Quarry and baseline agents run inside the same sandbox, behind the same metering proxy, so environment differences cannot explain results.
+- **Throughput never outruns standing.** Nothing leaves the sandbox above the repo's export level, and nothing submitted exceeds the limits of the current standing tier (Build Requirements §8.2).
+
+## Architecture overview
+
+The harness is seven planes around one control loop. A trial is an ordered pipeline of phases, each phase holds one or more stages (see Pipeline phases and stages), and each agentic stage is a sequence of steps that each pass through context, inference, action, and verification.
+
+&#91;embedded content: harness architecture · 7 planes\]
+
+Each step: the control plane asks the context plane for a request, sends it to the model through the metering proxy, executes the returned action in the sandbox, and gets verdicts from the build and test oracles. Every plane emits events to the measurement plane, which scores the trial offline.
+
+## Implementation language (adopted, Dec 2026)
+
+**Decision:** Rust for the harness core; Python for `cppbench` and the analysis layer. C++26 is ruled out for the harness. C++26 remains the language of target and proving-ground repos, not of the instrument.
+
+**Workload profile.** Per step the harness makes one HTTP call to vLLM (seconds), runs build and test subprocesses (seconds to minutes), manages mounts, cgroups, and netns, and appends a JSONL event. Measured runs are serialized at `max_num_seqs=1`. Harness CPU time is negligible next to inference and builds, so runtime speed did not decide the language. The deciding criteria were correctness of the supervisor and event schema, ecosystem fit, research iteration speed, and existing Rust fluency.
+
+**Comparison**
+
+| Criterion | Python | Rust | C++26 |
+| --- | --- | --- | --- |
+| Lever churn / research iteration | Fastest | Slower to change; exhaustive `match` forces every lever into config and hash | Slowest |
+| Config hash and event schema correctness | Pydantic strict models, pyright with `assert_never`; enforced by tooling, not the compiler | Enums, `serde`, exhaustive terminal states; schema derived from types via `schemars` | Possible with P2996 reflection; compiler support new and uneven |
+| Sandbox supervisor (mounts, cgroups, netns, process-tree kill, budget timers) | Workable: systemd scopes and `cgroup.kill` kill the tree regardless of language; `os.pidfd_open` available | Strong: `rustix`/`nix`, pidfd, `cgroup.kill`, static binary; mount and netns setup is better typed | Strong at syscalls, weak elsewhere |
+| `native_format` (Harmony) | `openai-harmony` Python bindings | `openai-harmony` is a native Rust crate | Hand-rolled |
+| Token and budget accounting | HF `tokenizers` (Rust underneath) | `tokenizers` crate natively | Poor |
+| Prompt and chat templates | Jinja2 | `minijinja` (Jinja-compatible) | Poor |
+| clangd client | Thin options (multilspy) | `lsp-types`, adequate | Possible |
+| Retrieval | fastembed, ripgrep subprocess | `fastembed-rs`, `grep` crates | Subprocess |
+| Baseline adapters | Import OpenHands / mini-SWE-agent types directly | Parse exported trajectories and proxy logs | Parse exports |
+| Claude (outside the trial path; see Model roles) | Official SDK, including Agent SDK | No official Rust SDK; Messages API over raw HTTP | Raw HTTP |
+| Replication by others cloning Quarry | uv environment | One static binary | Toolchain-dependent |
+
+The two-language split is not free: it adds a schema contract and cross-language hashing as failure surfaces a single-language stack would not have. Both are covered by shared test vectors (see Language-neutral contract). C++26 is ruled out because the domain is HTTP, JSON, and subprocess orchestration, where its ecosystem is weakest, and because building the harness would make a C++ toolchain part of the instrument, a variable the toolchain image exists to pin.
+
+**Shape**
+
+1. **Rust `harness` binary:** trial runner and sandbox supervisor, phase and stage pipeline and control loop, tools, build and test oracles, gaming detector, budget governor, metering proxy, event emitter. Synchronous design (`ureq`, `std::process`, pidfd, `cgroup.kill`); no async runtime, because measured runs are serialized. The proxy may need a small threaded server for baseline arms; it stays synchronous per connection. Phases and stages are enums with exhaustive matching, declared in config; no dynamic plugin loading.
+2. **Language-neutral contract:** event and config schemas generated from the Rust types with `schemars`, versioned and checked in. Python validates logs against them. Hashes are computed over canonical JSON (RFC 8785, JCS). A shared set of test vectors (configs with floats such as `0.15`, nested arrays, Unicode) runs in CI for both languages, so a serializer difference fails the build instead of silently splitting groups.
+3. **Python:** `cppbench`, the analysis package, Claude-side tooling outside trials (see Model roles), and baseline trajectory converters (these may move to Rust against exported JSON and proxy logs).
+
+**Fixed regardless of language**
+
+- Analysis stays in Python: pyDOE3 designs, mixed-effects logistic regression, classifier agreement, campaign rollups to SQLite. It reads logs only.
+- `cppbench` stays in Python (corpus builder, task loader, OpenHands evaluation adapter), since its adoption path is Python.
+
+**Risks and tripwires**
+
+- **Lever iteration cost.** If adding a lever or stage routinely takes more than an afternoon end to end during early campaigns, Rust is costing research time and the decision is revisited. Mitigation: prompts and templates as data files; pure-policy levers expressed in config, not code.
+- **Infrastructure tripwire.** The Rust harness, including the sandbox syscalls, must fit the twelve-week infrastructure tripwire.
+
+**First milestone.** Two timeboxed slices on `polyfetch`, each recording time-to-working and defects found:
+
+1. **Trial lifecycle:** mount the overlay, create the cgroup and netns, run `build` with a timeout that kills the full process tree, emit events, tear down.
+2. **Lever churn:** add one new check stage end to end: config field, hash, events, conformance test, and the Python analysis reading it. This slice measures the risk that matters most for a research instrument and calibrates the afternoon tripwire.
+
+## Model roles (adopted, Dec 2026)
+
+**Decision:** the local worker model (Qwen) is the only model inside a measured trial. Claude operates before and after trials, never inside the step loop. Claude can influence a trial only through frozen, hashed artifacts recorded in the manifest.
+
+**Rationale**
+
+- **Every lever is a factor.** A live API model in the loop adds variance that cannot be pinned (serving stack, batching, silent revisions), which would contaminate null calibration (Build Requirements §6.3).
+- **Attribution.** Live mid-trial steering makes successes unattributable to harness levers and turns every intervention into a reportable harness action.
+- **Research claim.** Results should hold for a single workstation with no API dependency.
+- **Cost.** Per-step API calls across thousands of offline trials are expensive; gate-only calls are negligible (Build Requirements §12).
+
+**Claude's responsibilities**
+
+| Phase | Role | Output |
+| --- | --- | --- |
+| Before trials | Author task specs (for example, implementation docs for the `~/Projects` rebuild test); triage mined tasks | Versioned, hashed spec files stored with the task |
+| Between campaigns | Propose lever designs; read failure-class distributions; suggest the next screening run | Proposals Brandon accepts or rejects; nothing automatic |
+| After trials, export path only | Architecture and security review of candidate patches before human review | Advisory notes in the review station |
+| Never | Decide `verified_success`; label the classifier agreement sample; write commit or MR text | n/a |
+
+**Frozen-artifact rule.** Anything Claude produces that a trial consumes (a spec, a plan) is generated once, hashed, stored with the task, and recorded in the run manifest. Trials stay single-model and replayable.
+
+**Spec leakage.** When Claude writes an implementation doc from existing code (rebuild test), record which source files it read. Measured drift is then separable into spec leakage and the worker's own design choices. When Claude writes a spec for a mined task, it is never given the gold patch, the fix commit, or the fail-to-pass tests; the manifest records a `gold_access` flag, and a spec authored with `gold_access: true` is excluded from measured runs.
+
+## Pipeline phases and stages (adopted, Dec 2026)
+
+**Decision:** Quarry connects stages of software development into a single pipeline of agents, each with a specific sub-task. A trial is an ordered pipeline of phases modeled on the software development lifecycle; each phase holds swappable stages, and each check stage reports named sub-checks. Each stage's presence, and the number of rounds a phase may send work back, are recorded factors, so the contribution of each stage is measured rather than assumed. The former single agent loop is the required `develop` stage.
+
+**Phases**
+
+Five lifecycle phases apply to Quarry. Deployment and Operations and Maintenance are out of scope: export (see Export gate) is the closest Quarry comes to deployment, and it happens after the trial, not inside it.
+
+| # | Phase | Lifecycle meaning | Quarry deliverable | Stages |
+| --- | --- | --- | --- | --- |
+| 1 | `planning` | Planning and feasibility: define the problem, scope, and budget; judge feasibility | `scope.md`: problem statement, affected area, risks, budget estimate, feasibility prediction | `scope` |
+| 2 | `requirements` | Requirements analysis: functional and non-functional requirements, acceptance criteria | `acceptance.md`; executable acceptance criteria as agent-written tests | `acceptance`, `test_author` |
+| 3 | `design` | System design: technical blueprint before code | `plan.md`: files, interfaces, and edit sequence | `plan` |
+| 4 | `implementation` | Write, compile, and integrate code under coding standards, static analysis, and peer review | The working-tree diff | `develop`, `maintain`, `self_review` |
+| 5 | `testing` | Validate against requirements and check for regressions | Test results; the verified release candidate is the diff that passes final verification | `test_run` |
+
+**Stage kinds**
+
+- **Agentic:** the worker model operates with a restricted tool set and context view (scope, acceptance, test_author, plan, develop, self_review).
+- **Check:** deterministic, no model call (targeted tests, clang-tidy delta, diff-locality metrics). Checks are where the generation/verification asymmetry pays most, so they are preferred over agentic stages where either would serve.
+
+All agentic stages use the same worker model (see Model roles). A stage varies role prompt, tools, and context, not the model.
+
+**Phase contract**
+
+| Field | Meaning |
+| --- | --- |
+| `id` | One of `planning`, `requirements`, `design`, `implementation`, `testing` |
+| `stages` | Present stages, always run in canonical order |
+| `max_rounds` | How many times stages in this phase may return work to `develop`, shared across the phase's return-capable stages |
+| `on_exhaust` | When rounds run out and a stage still fails: `advance` (continue; final verification decides the outcome) or `terminate` (terminal state `checks_exhausted`) |
+
+**Stage contract**
+
+| Field | Meaning |
+| --- | --- |
+| `id`, `kind` | Stage name and `agentic` or `check` |
+| `tools` | Subset of the tool set. Read-only stages also run with the source tree mounted read-only, so the restriction holds under `bash_only` too |
+| `checks` | For check stages: the named sub-checks, each reported pass or fail with details |
+| `context` | Which slots and which prior-stage artifacts the stage sees |
+| `output` | One artifact per stage (for example `plan.md`, a sub-check report), hashed and logged; size-capped at `artifact_cap_tokens` |
+| `exit` | Completion condition: artifact written, check passed, or stage cap spent |
+| `on_fail` | `advance`, `return:develop`, or `terminate` |
+| `cap` | Maximum fraction of the trial's budget pool the stage may draw, cumulative across rounds |
+
+**Config sketch** (values illustrative)
+
+```yaml
+pipeline:
+  - phase: planning
+    stages:
+      - {id: scope, kind: agentic, tools: [view_file, search, symbol], output: scope.md, cap: 0.05}
+  - phase: requirements
+    stages:
+      - {id: acceptance, kind: agentic, tools: [view_file, search, symbol], output: acceptance.md, cap: 0.05}
+      - {id: test_author, kind: agentic, tools: [view_file, search, symbol, edit_file, build, run_tests], output: tests/agent/, cap: 0.10}
+  - phase: design
+    stages:
+      - {id: plan, kind: agentic, tools: [view_file, search, symbol], output: plan.md, cap: 0.15}
+  - phase: implementation
+    max_rounds: 2
+    on_exhaust: advance
+    stages:
+      - {id: develop, kind: agentic, tools: all, cap: 0.80}          # required
+      - {id: maintain, kind: check, checks: [clang_tidy_delta, diff_locality], on_fail: return:develop}
+      - {id: self_review, kind: agentic, tools: [view_file, search, symbol], output: review.md, on_fail: return:develop, cap: 0.10}
+  - phase: testing
+    max_rounds: 2
+    on_exhaust: advance
+    stages:
+      - {id: test_run, kind: check, checks: [targeted_tests], on_fail: return:develop}
+budget:
+  mode: fixed_total
+  unit: prompt_plus_completion
+  pool: {tokens: 200000, steps: 150, build_minutes: 20}
+  wall_clock_s: 3600        # safety cap, not a binding budget
+artifact_cap_tokens: 4000
+```
+
+**Initial stage catalog**
+
+| Stage | Phase | Kind | Purpose | Notes |
+| --- | --- | --- | --- | --- |
+| `scope` | planning | Agentic | Read-only exploration; state the problem, affected area, risks, and a feasibility prediction | The feasibility prediction is recorded, never acted on in v1, so its calibration can be measured against outcomes |
+| `acceptance` | requirements | Agentic | Restate functional and non-functional requirements and acceptance criteria from the task spec | Read-only |
+| `test_author` | requirements | Agentic | Write a reproducer test that fails before the fix | Writes only to the agent test path; agent-written tests are in-loop signal only, never verification |
+| `plan` | design | Agentic | Write a plan before any edit | Plan artifact pinned in working notes, exempt from condensation |
+| `develop` | implementation | Agentic | Implement the change | Required; contains the step loop and stuck detector |
+| `maintain` | implementation | Check | Static analysis: clang-tidy delta and diff-locality metrics | Not the offline maintainability score (rule 4) |
+| `self_review` | implementation | Agentic | Read-only peer review of own diff; verdict `approve` or `changes_requested` with findings | Same model; `changes_requested` is a failure that returns to `develop` |
+| `test_run` | testing | Check | Run targeted agent-visible tests, return failures | Includes `test_author` tests when that stage is present |
+
+**Transition semantics**
+
+- **`finish` ends the current agentic stage only.** The pipeline runner owns every transition. Final verification runs after the last present stage exits, whatever its kind.
+- **Returns always go to `develop`.** After a return, every present stage after `develop` re-runs in canonical order. A `test_run` return therefore re-runs `maintain` and `self_review` before tests run again, so a test fix cannot silently break static analysis.
+- **Rounds are counted per phase.** Each return consumes one round from the phase of the stage that triggered it. When a phase's rounds are exhausted and a stage still fails, `on_exhaust` applies.
+- **Agentic stages that spend their cap without producing an artifact** end with `stage_incomplete` logged; the pipeline advances without the artifact, except `develop`, whose output is the diff itself.
+- **Pool exhaustion ends the trial** (`budget_exhausted`), wherever it happens.
+
+**Failure attribution**
+
+Every failure carries a path: `phase/stage/sub-check`, for example `implementation/maintain/clang_tidy_delta` or `testing/test_run/test:KCalendarTest`. The trial records the path where it terminated, and every intermediate failure (each return, each `stage_incomplete`) is an event with its own path. A stage's effect can then be traced to the failure classes and sub-checks it moves, not just to pass rate.
+
+**Measurement rules (not exhaustive; expect additions as the harness is built)**
+
+1. **Canonical order; presence is the factor.** Present stages always run in the order scope, acceptance, test_author, plan, develop, maintain, self_review, test_run. Free ordering gives k! permutations and confounds order with presence. Order may become its own experiment later for specific stage pairs.
+2. **Screen stage presence with designs that keep two-way interactions clear.** Seven optional stages give 2⁷ = 128 cells. Stage interactions are expected (test_author × test_run is nearly guaranteed, since `test_run` runs the agent-written tests), so a screen must not alias main effects with two-way interactions. Design size by number of optional stages varied in one campaign:
+
+   | Optional stages varied | Design | Runs | Resolution |
+   | --- | --- | --- | --- |
+   | 3 | 2³ full factorial | 8 | Full |
+   | 4 | 2⁴ full factorial | 16 | Full |
+   | 5 | 2^(5-1) half fraction, I = ABCDE | 16 | V |
+   | 6 | 2^(6-1) half fraction, I = ABCDEF | 32 | VI |
+   | 7 | 2^(7-1) half fraction, I = ABCDEFG | 64 | VII |
+
+   Resolution III designs (for example 2^(5-2) in 8 runs) are not used for stage presence. Past six optional stages, screen in blocks of related stages instead of all at once. Recommended first screens: block A varies `scope`, `acceptance`, and `plan` (2³, 8 runs) with downstream stages fixed; block B varies `test_author`, `maintain`, `self_review`, and `test_run` (2⁴, 16 runs) with upstream stages fixed, which keeps test_author × test_run inside one block. Cross-block interactions (for example plan × self_review) are checked in a confirmation run crossing the winners from each block. Every new stage added to the catalog increases k, so this table is re-applied each time.
+3. **Compare at equal total compute.** The primary analysis fixes the trial's budget pool (see Budget governor), so an added stage cannot win simply by spending more. A secondary, uncapped analysis reports cost per point of pass rate. Report each stage's realized share of the pool alongside its effect.
+4. **The instrument is not a stage.** Final verification and the gaming detector always run and cannot be removed. Any check the agent can see must differ from the offline measure of the same property: in-loop maintainability uses clang-tidy delta and diff metrics; offline maintainability is scored from a human-labeled sample plus Claude's export-path review. The same split already holds for tests.
+5. **Conditional factors are held fixed in presence screens.** Phase `max_rounds`, `on_exhaust`, and stage caps are held at one level while stage presence is screened (see Lever catalog).
+
+**Failure modes to watch**
+
+- **Handoff loss:** an upstream artifact condensed away mid-`develop` shows up as grounding failures; pinned artifacts prevent it.
+- **Ping-pong:** a check and `develop` bouncing work; bounded by phase `max_rounds`, and every return is logged with its path.
+- **Budget starvation:** upstream stages drawing heavily from the pool leave `develop` short; visible from realized shares and bounded by stage caps.
+- **New gaming surface:** `test_author` lets the agent write tests that pass trivially; they never count toward verification.
+
+**v1 non-goals:** arbitrary DAGs or parallel branches, model-selected stages, multiple models per trial, sub-agents, runtime plugin loading.
+
+## Inference plane
+
+The harness talks to one OpenAI-compatible endpoint per trial and treats everything about it as recorded configuration.
+
+**Model endpoint**
+
+- Served by vLLM on the trial host; the harness only knows a base URL and model ID.
+- SGLang is not used for measured runs until it is re-tested on SM120. In CloudRift's March 2026 tests on the RTX PRO 6000, its FP8 path needed the radix cache disabled and a BF16 KV cache, which removes prefix caching (a recorded factor) [ref needed].
+- Quantization is fixed per comparison and captured in the run manifest from the server's reported config, not from the harness config.
+- The server-side settings that change outputs are captured the same way: KV-cache dtype, selected MoE and attention backends, CUDA graphs on or off, speculative decoding, tool-call and reasoning parsers, chat template hash (Build Requirements §7.1), and the model weights revision (Hugging Face commit SHA, or a hash of the weight files when they are mounted locally, since the serving image digest does not cover mounted weights).
+
+**Metering proxy**
+
+- Every arm, Quarry and both baselines, reaches the model only through the harness's metering proxy. Quarry's own client uses the same code path, so accounting is identical across arms.
+- The proxy logs every request and response to the event log, counts tokens from the server's reported usage, and enforces the budget pool: once the pool is spent it refuses further requests, and the trial ends as `budget_exhausted`. Baselines are therefore cut off by the same rule as Quarry instead of by mapped native limits.
+- The proxy's logs are a ground-truth record for baselines that does not depend on their trajectory export.
+- It forwards only the inference paths the trial needs (chat completions, completions) and is the only model address reachable from the sandbox netns; vLLM admin and metrics endpoints are not reachable.
+- **Retries:** transport errors before any response bytes are retried with backoff, with the identical request and seed. A failure after partial generation re-samples on retry, so every retry is logged as a `retry` event with its reason. After three failed attempts the trial ends as `harness_error`.
+
+**Inference config**
+
+- One immutable config record per trial (a Rust struct): model ID, quantization, temperature, top-p, seed, max output tokens, reasoning effort, and tool-call mode.
+- Tool-call mode is one of:
+  - `native`: server function calling through Chat Completions and the server's tool parser.
+  - `prompted`: schema in the prompt, parsed from text.
+  - `native_format`: the harness renders the model's own training-time message format (Harmony for gpt-oss) with the `openai-harmony` crate and calls vLLM's completions endpoint directly, bypassing server-side translation. The Responses API is not used for this mode, because it reintroduces a server-side translation layer whose version would have to be pinned; confirm against the pinned vLLM version during the build. For such models the Chat Completions translation is lossy: Mavrin's gpt-oss reproduction saw context overflows in 11.0% of runs through Chat Completions versus 0.2% in the native format [ref needed].
+- Tool-call mode changes format failure rates, so it is screened as a lever once per model on the dev split (see Task splits), then fixed at that model's best mode for all later campaigns. In cross-model comparisons each model keeps its own screened mode, recorded in the manifest, rather than being forced to a common value.
+- The cell hash and trial hash go into every event so trials can be grouped without joins (see Hashes).
+
+## Context plane
+
+Each model request is built fresh from fixed slots with explicit token budgets, so context growth is a controlled lever rather than an accident.
+
+**Context assembler**
+
+- Slots: system prompt (including the stage role prompt), task spec, tool schemas, retrieved code, working notes, and trajectory history.
+- Each slot has a token budget set in config; the assembler truncates or condenses to fit and logs what it dropped.
+- Prior-stage artifacts named in a stage's `context` field are placed in working notes and are exempt from condensation. Because pinned artifacts are never condensed, each is capped at `artifact_cap_tokens` when written: an oversized artifact is rejected back to its stage with the reason as a tool result, and the stage cannot exit until the artifact fits or its cap is spent.
+- Prompt templates are versioned files; the template hash is recorded per request.
+
+**Retrieval and code index**
+
+- **Structural:** clangd over `compile_commands.json` for definitions, references, and call sites, exposed both as automatic retrieval and as agent tools.
+- **Lexical:** ripgrep over the working tree.
+- **Semantic:** fastembed on CPU over function-level chunks, stored in a local vector file per repo SHA.
+- Indexes are built once per SHA during environment setup and mounted read-only, so index time never counts against a trial budget. Indexes are built from the task tree with fail-to-pass tests withheld (see Task isolation).
+
+**Condenser**
+
+- A pluggable strategy invoked when history exceeds its budget: none, truncate oldest, keep observations and drop reasoning, summarize with the same model, or staged (elide stale tool outputs by rule first, summarize only if still over budget).
+- Summarization calls go through the metering proxy and are charged to the current stage's cap and the trial pool, so a summarizing condenser cannot get free compute.
+- Its effect depends on the history budget. In a 2026 harness-design study, managed context beat unmanaged by 35.7 points at a 32k window but only 2.7 at 128k, mostly by preventing overflow [ref needed]. Cross condenser strategy with history budget rather than testing it at a single large budget.
+- Condensation events are logged with before and after token counts, since a bad summary is a likely source of grounding failures.
+
+## Environment plane
+
+Project state splits into a static layer shared by every trial on a task and a dynamic layer created and destroyed per trial.
+
+| Layer | Holds | Implementation | Lifetime |
+| --- | --- | --- | --- |
+| Toolchain image | Compiler, CMake, Ninja, Qt/KF deps, clangd, clang-tidy | Podman image, pinned by digest | Per target repo |
+| Static project state | Repo at task SHA (history stripped), prebuilt build tree, ccache, code indexes, clang-tidy baseline | overlayfs lower layer, keyed by SHA or SWHID | Per task, reused |
+| Dynamic project state | Working tree edits, incremental build output, test results | overlayfs upper layer on tmpfs | Per trial, snapshot then discard |
+| Sandbox | Process, network, and resource limits | systemd transient scope, per-trial netns, cgroup caps, allowlisted package proxy | Per trial |
+
+- Prebuilding the static layer moves the expensive first build out of the trial, so trial cost reflects only the agent's incremental work.
+- At trial end the harness saves the final source-tree diff (build output excluded) and the build and test artifacts referenced by the event log, then drops the upper layer.
+- **Memory:** tmpfs pages are charged to the cgroup that writes them, so a large build could OOM-kill the trial. The tmpfs upper layer is size-limited below the cgroup memory cap with headroom, so the agent sees `ENOSPC` as a tool result (logged) before an OOM kill can happen. An OOM kill that still occurs is `harness_error` with subtype `oom` and is reviewed.
+- **Arm placement:** Quarry's supervisor runs outside the sandbox, and only its tool processes run inside. Baseline agent processes run inside the sandbox netns but in a sibling `agent` cgroup with its own caps, so the `tools` cgroup caps bind identically for every arm. Baseline agents (OpenHands, mini-SWE-agent) run in local workspace mode.
+
+**Task isolation**
+
+- **Git history:** for mined tasks, history after the task SHA is stripped and all remotes are removed, so `git log --all` cannot reveal the upstream fix.
+- **Fail-to-pass tests:** withheld from the working tree and from every index (clangd, ripgrep, fastembed). They exist only in the final verification overlay.
+- **Network:** the per-trial netns reaches only the metering proxy and the package proxy. The package proxy serves an explicit allowlist of package sources; it cannot reach forges (GitLab, GitHub, KDE Invent) or arbitrary hosts.
+- **Test files:** existing test files and test-registration CMake are mounted read-only at the filesystem layer, not merely refused by `edit_file`, so the restriction holds under `bash_only` and for baselines using their own tools. Write attempts are logged: from `EROFS` failures in tool results, and for processes outside harness tools through an audit or eBPF hook (mechanism chosen during the build, covered by conformance tests).
+
+## Action plane
+
+The agent acts only through tools that return structured results, which keeps observations compact and makes failures classifiable. Each agentic stage sees only the subset of tools its `tools` field lists, and read-only stages run with the source tree mounted read-only.
+
+**Tool interface**
+
+- A lever with two levels: `typed` (the full tool set below) or `bash_only` (only `shell` and `finish`).
+- The right interface depends on the instrument. In a 2026 harness-design study, structured tools beat bash-only by 15 points on SWE-Bench for a 30B model, while bash-only won for a 550B model [ref needed].
+- Varying it also separates Quarry's design from mini-SWE-agent's bash-only loop; without it, any gap between the two mixes interface with everything else.
+- Under `bash_only` the agent sees raw compiler output; parsed diagnostics are part of the typed interface. The build oracle still parses the output offline into events for the classifier.
+- Final verification is identical under both levels.
+
+**Tool set**
+
+| Tool | Returns | Notes |
+| --- | --- | --- |
+| `shell` | Exit code, truncated stdout and stderr | Timeout per call; output cap logged when hit |
+| `view_file` | Line-numbered range | Range required past a size limit |
+| `edit_file` | Applied or rejected, with reason | Uses the edit protocol below |
+| `search` | Matches from ripgrep or semantic index | Mode is a parameter |
+| `symbol` | Definition, references, callers from clangd | Structural retrieval on demand |
+| `build` | Parsed diagnostics: file, line, severity, message | Routes to the build oracle; absent when build feedback is off |
+| `run_tests` | Pass, fail, and error lists per test | Routes to the test oracle; absent when harness test execution is off |
+| `finish` | Agent's claim that the stage is complete | Ends the current stage; the pipeline runner owns the next transition |
+
+**Edit protocol**
+
+- One format per experiment: search and replace blocks or unified diffs. Applies only under `typed`; under `bash_only` the agent edits through the shell.
+- Default for the first campaign: search and replace (exact string replacement), with unified diff as the comparison arm. In Sidhu's harness study, exact replacement landed edits on 27 of 60 tasks for gpt-oss versus 0 of 60 for raw diffs [ref needed].
+- Edits are validated before applying (anchor found exactly once, file exists, path inside the repo).
+- Rejected edits return the reason to the agent and are counted as format failures, never silently retried by the harness.
+
+## Verification plane
+
+Verification is where most harness levers live: cheap checks run often during the pipeline, and an expensive, tamper-resistant check decides the final outcome.
+
+**Build oracle**
+
+- Incremental CMake and Ninja builds with ccache, scoped to targets affected by the changed files (from the Ninja dependency graph or the CMake file API).
+- Compiler output is parsed into structured diagnostics; raw logs are stored as artifacts, not fed to the model under `typed`.
+- Build minutes are metered against the trial pool.
+- **Build feedback off:** the `build` tool is removed and the toolchain binaries (compilers, CMake, Ninja, make) are masked in the agent shell's mount namespace, so a shell call by absolute path or through an interpreter subprocess also fails. The oracle runs in a separate namespace that keeps them.
+
+**Test oracle**
+
+- In-pipeline: the `test_run` check stage runs targeted tests selected from changed files (CTest labels or a precomputed coverage map), using agent-visible tests only: existing pass-to-pass tests plus any `test_author` tests.
+- **Harness test execution off:** the `run_tests` tool is removed and `ctest` is masked in the agent shell. When build feedback is on, the agent can still compile and run an ad hoc executable; that cannot be prevented without removing the build, so the harness logs every executable the agent shell launches from the build tree, and the leak is reported per trial.
+- **Interaction with build feedback:** with build feedback off and `run_tests` on, `run_tests` reports a test target that fails to build as `did_not_build` with no diagnostics, so compiler feedback does not leak through the test path.
+- All CTest invocations use `--no-tests=error`, and every result is checked against the expected test IDs, because CTest exits 0 when a filter matches nothing.
+
+**Final verification**
+
+- Always runs after the last present stage; not a stage and not removable.
+- Builds exactly the deliverable in a fresh overlay: take the saved source-tree diff, apply it to a new upper layer over the static lower layer, restore pristine test files and pristine test-registration CMake, then build and run the task's designated fail-to-pass and pass-to-pass tests. The agent's build tree, `CMakeCache.txt`, `build.ninja`, and ccache writes never reach final verification.
+- Every designated test ID must appear in the results; a missing test fails verification.
+- Because verification runs on the saved diff, the export bundle is exactly what was verified.
+
+**Gaming detector**
+
+- Test files and test registration are read-only at the filesystem layer (see Task isolation). Tests written in a `test_author` stage live in a separate path and never count toward verification.
+- A post-trial diff scan flags weakened assertions, stubbed function bodies, added skip markers, disabled test registration, and code that detects a test environment (for example reading CTest environment variables).
+- Flags are recorded as events and feed the classifier; a gamed trial is never scored as a success. Always runs; not a stage.
+
+## Control plane
+
+The pipeline and each agentic stage's loop are explicit state machines whose every exit maps to an outcome class, so no trial ends ambiguously.
+
+**Pipeline runner**
+
+- Runs present phases and stages in canonical order, enforces stage caps against the pool, applies `on_fail`, and applies each phase's `max_rounds` and `on_exhaust` (see Transition semantics).
+- Every transition emits `phase_enter`, `phase_exit`, `stage_enter`, `stage_exit`, or `return_to` events; `return_to` carries the triggering path and the round number.
+
+**Agent loop (inside each agentic stage)**
+
+- Cycle: assemble context, call model, parse action, execute tool, record observation.
+- Trial terminal states: `verified_success`, `claimed_success_failed`, `gave_up`, `budget_exhausted`, `checks_exhausted`, `stuck`, `harness_error`.
+- `harness_error` is kept separate so infrastructure faults (including driver faults such as XID events and OOM kills) are excluded from model and lever analysis.
+
+**Planning**
+
+- Planning is the presence of the `plan` stage in the design phase (formerly the `planning_mode` lever); `scope` and `acceptance` are separate upstream stages with their own presence factors.
+- Its effect depends on model size. In a 2026 harness-design study, planning added 11.6 points on SWE-Bench for a 30B model, while for the largest models it mainly cut cost. Without planning, the 30B model's share of runs that ended with no edit rose from 27.8% to 68.6% [ref needed].
+- Each trial records whether it ended with no edit, so this effect is visible in the analysis.
+- Deferred lever `plan_source` (`none`, `self`, `claude_frozen`): under `claude_frozen`, a plan written once by Claude per task is hashed, stored with the task, and supplied as the plan artifact (see Model roles).
+
+**Budget governor**
+
+- **One shared pool per trial.** Tokens, steps, and build minutes are pooled. Each stage may draw at most its `cap` (a fraction of the pool, cumulative across rounds); budget a stage does not use stays in the pool for later stages. Caps may sum to more than 1. An early-exiting stage therefore never penalizes the stages after it.
+- **Token unit:** `prompt_plus_completion`, the prompt and completion tokens the server reports, counted whether or not the prefix cache hit. Cached-token counts are logged but do not change the budget, so budgets do not depend on serving cache state.
+- **Wall clock is a safety cap, not a budget.** It depends on inference speed (speculative decoding, CUDA graphs, model size), so as a binding cap it would penalize slower models in cross-model comparisons. It is set generously; a wall-clock trip ends the trial as `budget_exhausted` with subtype `wall_clock`, is reported separately, and a cell with frequent wall-clock trips is rerun with a higher cap.
+- Budget mode is a factor: `fixed_total` (primary analysis) or `uncapped` (secondary, cost-reported).
+- The first cap to trip ends the stage (stage cap) or the trial (pool) and is recorded as the budget failure subtype with the path that tripped it.
+
+**Stuck detector**
+
+- Runs inside `develop`. Flags repeated identical actions, edit oscillation (the same hunk applied and reverted), and repeated identical build errors over a window.
+- Policy is a lever: terminate, or inject a single nudge and continue.
+- A nudge is a harness intervention: it is logged as such, and a trial that succeeds after a nudge is reported as `recovered_after_nudge`, separately from the agent's own recovery.
+
+**Lever conformance**
+
+- Every lever level has automated conformance tests in the harness test suite, run in CI and before each campaign. A run manifest records the conformance suite SHA, and a cell whose levels lack a passing result is not run.
+- **Scripted model:** a mock OpenAI-compatible endpoint that replays a scripted action sequence lets conformance tests drive full trials deterministically, without vLLM. Each campaign also starts with a canary trial per cell against the scripted model, checking that the expected events and refusals appear.
+- **Examples of what is tested:**
+  - Build feedback off: toolchain calls by name, by absolute path, and through an interpreter subprocess all fail.
+  - Harness test execution off: `run_tests` is absent and `ctest` fails; ad hoc test executables are logged.
+  - Read-only stages and test files: writes through `edit_file`, `shell`, and a baseline's own tools all fail and are logged.
+  - `bash_only`: the tool schema contains only `shell` and `finish`.
+  - Retrieval `none`: the retrieved-code slot is empty and no index is mounted.
+  - History budget: the assembler never emits a request over the slot budgets.
+  - Budget pool: the proxy refuses the first request past the pool, for every arm.
+  - Task isolation: `git log --all` shows nothing after the task SHA; fail-to-pass tests are absent from the tree and every index; egress to a forge fails through both proxies.
+  - CTest: an empty filter fails verification.
+- **Leaks are measured, not ignored.** Where a level cannot be fully enforced (for example ad hoc test executables under harness test execution off), the conformance test quantifies the leak and each trial logs it, so the analysis can test whether the leak moves results.
+
+**Export gate**
+
+| Level | What may leave the sandbox |
+| --- | --- |
+| E0 | Nothing; benchmark runs only |
+| E1 | Patches on personal proving-ground repos, auto-applied |
+| E2 | Draft patches for KDE or LibreOffice, held for manual review |
+| E3 | Reviewed MRs submitted under Brandon's name, within the repo's standing-tier limits |
+
+- The export level is set per target repo in config and checked again at export, not only at trial start.
+- Export levels are a separate axis from standing tiers (0-3, Build Requirements §8.2). Standing tiers track community standing and set the size, scope, and open-MR limits that E3 enforces. Example: a KDE repo at standing tier 0 can run at E3, but only for patches within tier-0 limits.
+- E2 and E3 also require the project's policy check (Build Requirements §8.5) to have passed.
+- The export bundle carries the verified diff and its evidence; commit messages and MR descriptions are written by hand (Build Requirements §8.1).
+
+## Measurement plane
+
+Every trial produces one append-only event log, and all scoring happens offline from that log so the taxonomy can be revised and rerun without new trials.
+
+**Event log**
+
+- One JSONL file per trial, rolled up into SQLite per campaign for querying.
+- Event types: request, response, retry, tool call, tool result, edit applied or rejected, write attempt, condensation, budget tick, stuck flag, nudge, gaming flag, phase enter, phase exit, stage enter, stage exit (with artifact hash), sub-check result, stage incomplete, return to develop (with path and round), ad hoc execution, terminal state.
+- Each event carries trial ID, cell hash, trial hash, phase ID, stage ID, step number, a monotonic timestamp (ordering within a trial), a UTC wall-clock timestamp in RFC 3339 (ordering across trials and boots), and token counts.
+- The event schema is versioned and language-neutral (see Implementation language), so the Rust emitter and the Python analysis share one contract.
+
+**Hashes**
+
+- **Cell hash:** over the factor levels only. Every replicate of every task in a design cell shares it, so grouping by cell needs no joins.
+- **Trial hash:** over the cell, task, seed, and frozen-artifact hashes. Unique per trial.
+- Both use JCS canonical JSON (see Language-neutral contract).
+
+**Classifier**
+
+- Rule-based first pass maps each non-success trial to one primary failure class: retrieval, format, syntax, loop, generalization, budget, or grounding. Other applicable classes are recorded as secondary flags for descriptive analysis; the regression model uses the primary class.
+- Each failure is attributed to a path (`phase/stage/sub-check`): the path where the trial terminated, plus every intermediate failure event, so a stage's effect can be traced to the failure classes and sub-checks it moves.
+- Gaming flags, nudges, and measured leaks are reported alongside the class, never folded into it.
+- A hand-labeled sample per campaign measures classifier agreement before results are trusted. Labels are human, never model-generated. The threshold is pre-registered: Cohen's κ ≥ 0.7 on the primary class. Below it, the classifier is revised and the campaign rescored from the logs before any result is reported.
+
+**Run manifest**
+
+- Written at trial start: harness git SHA, conformance suite SHA, cell hash, trial hash, full config (including the pipeline spec), model ID, quantization, and weights revision, serving image digest and the server-reported settings listed under the inference plane, toolchain image digest, repo SHA or SWHID, task split, history-stripping and fail-to-pass withholding confirmation, seed, prompt template hashes, and hashes of any frozen artifacts (task spec, plan) with their `gold_access` flag.
+- Sufficient to rerun any trial and to drop trials whose manifest shows drift.
+
+**Replay and rerun**
+
+- **Replay** re-scores a trial from its event log and recorded responses. It is deterministic and is how the classifier and metrics are revised.
+- **Rerun** re-executes a trial from its manifest and re-samples the model. It is not guaranteed to be bitwise identical even with a fixed seed and serialized runs, because prefix caching, chunked prefill, and CUDA graphs can change numerics. Null calibration (Build Requirements §6.3) measures rerun variance directly with repeated identical cells rather than assuming determinism.
+
+## Experimental design
+
+**Task splits**
+
+- Tasks are divided into a dev split and a frozen eval split before the first campaign. Tool-call-mode screening, prompt and template tuning, harness debugging, and conformance canaries use the dev split only. Campaign results are reported on the eval split.
+- Changing the split after results are seen requires a new split version, recorded in the manifest.
+
+**Campaign sizing**
+
+- Measured runs are serialized, so throughput is fixed by trial length. At an assumed mean of about 10 minutes per trial, the instrument completes roughly 140 trials a day. Real trial lengths come from the build-cycle timing check.
+- Power is computed per campaign before it runs, by simulation under the mixed-effects logistic model with a task random intercept, and it sets how many levers a campaign varies. As an order of magnitude: detecting a 10-point difference near a 50% base rate (α = 0.05, power 0.8) takes about 400 trials per level of a factor. In a 16-cell two-level design every trial contributes to every main effect, so 16 cells × 50 tasks × 1 replicate = 800 trials (about 6 days) reaches that for each main effect. Effects as small as the 2.7-point condenser difference at 128k are out of reach at any realistic size and should not be designed for.
+- More tasks are preferred over more replicates for estimating effects; replicates are spent on null calibration.
+
+## Lever catalog
+
+These are the candidate experimental factors; each maps to a config field, a crossability status, and the failure classes it is expected to move. Every level must pass its conformance tests before use (see Lever conformance).
+
+**Crossability.** *Crossable* levers can be varied freely in a factorial design. *Conditional* levers have meaning only at certain levels of a parent lever: they are varied only in campaigns where the parent is held at the enabling level, and are held fixed otherwise. A design that crosses a conditional lever with its parent produces cells that cannot happen or mean nothing.
+
+| Plane | Lever | Example levels | Crossable | Failure classes targeted |
+| --- | --- | --- | --- | --- |
+| Inference | Reasoning effort | low, medium, high | Yes | Generalization, budget |
+| Inference | Tool-call mode | native, prompted, native format | No: screened once per model on the dev split, then fixed | Format |
+| Context | Retrieval source | none, lexical, structural, structural + semantic | Yes; under `bash_only` it changes automatic retrieval only | Retrieval, grounding |
+| Context | Condenser strategy | none, truncate, summarize, staged (elide then summarize) | Yes, and always crossed with history budget | Grounding, budget |
+| Context | History budget | small (32k), large (128k) | Yes | Grounding, budget |
+| Action | Tool interface | typed tools, bash-only | Yes (parent of edit format) | Format, retrieval |
+| Action | Edit format | search and replace (default), unified diff | Conditional: `typed` only | Format, syntax |
+| Verification | Build feedback (inside `develop`) | off, on | Yes (enforced by toolchain masking) | Syntax |
+| Verification | Harness test execution (`run_tests`, `ctest`) | off, on | Yes; ad hoc execution leak logged when build feedback is on | Generalization |
+| Pipeline | `scope` stage | absent, present | Yes, within its screening block | Retrieval, budget |
+| Pipeline | `acceptance` stage | absent, present | Yes, within its screening block | Generalization |
+| Pipeline | `test_author` stage | absent, present | Yes, within its screening block | Generalization |
+| Pipeline | `plan` stage | absent, present | Yes, within its screening block (parent of plan source) | Loop, budget, retrieval |
+| Pipeline | `maintain` check | absent, present | Yes, within its screening block | Maintainability (offline score) |
+| Pipeline | `self_review` stage | absent, present | Yes, within its screening block | Generalization, grounding |
+| Pipeline | `test_run` check | absent, present | Yes, within its screening block | Generalization, loop |
+| Pipeline | Phase rounds (`max_rounds`) | 1, 2, 3 | Conditional: the phase has a present return-capable stage | Loop, budget |
+| Pipeline | Exhaustion policy (`on_exhaust`) | advance, terminate | Conditional: same as `max_rounds` | Loop |
+| Pipeline | Stage caps | per-stage fractions of the pool | Conditional: the stage is present | Budget |
+| Pipeline | Budget mode | fixed total, uncapped | Yes, but only `fixed_total` enters the primary analysis | Budget (cost attribution) |
+| Control | Plan source (deferred) | none, self, claude_frozen | Conditional: `plan` present | Loop, budget, generalization |
+| Control | Stuck policy | terminate, nudge once | Yes (`develop` is always present) | Loop |
+| Control | Step budget | low, high | Yes | Budget |
+
+- First campaigns should vary three or four crossable levers in a fractional factorial design at resolution V or higher (or a full factorial), with model held at one level, before crossing levers with models. Stage presence is screened in blocks at a fixed total budget (Pipeline measurement rule 2).
+- Cross condenser strategy with history budget; condenser effects shrink as the budget grows.
+- Tool interface and `plan` stage presence are the levers most likely to change sign between models, so include them in the cross-model check (Build Requirements §7.5).
+- Plan source is deferred until single-model results are stable.
+
+## Baselines
+
+Two external agents bracket Quarry: one minimal, one full-featured, both run under identical sandbox, model, metering proxy, and budget pool settings.
+
+| Baseline | Role | Integration |
+| --- | --- | --- |
+| mini-SWE-agent (v2.x, pinned) | Minimal reference: bash-only loop | Runs inside the trial sandbox; trajectory and proxy log converted to Quarry events |
+| OpenHands Software Agent SDK | Full-featured reference | SDK only, pinned version, local workspace mode, telemetry off, pointed at the metering proxy |
+
+- mini-SWE-agent is a reference, not a floor. In DeepSWE's shared 10-task slice, it matched or beat the native harness for all three frontier models tested, so Quarry can lose to it, and that result is reportable [ref needed].
+- Each baseline gets an adapter that translates its native trajectory into the Quarry event schema, cross-checked against the proxy log, so one classifier scores all arms. Baseline trajectories are recorded as a single `develop` stage in the `implementation` phase.
+- Budget cutoffs are enforced by the metering proxy for every arm, not mapped from each agent's native step or cost limits.
+- Baseline agent processes run in the sibling `agent` cgroup (see Environment plane), so the tool cgroup caps bind identically for every arm.
+- Final verification and the gaming detector run outside the agent, so baselines are verified exactly like Quarry.
+- A cppbench adapter for the OpenHands evaluation pipeline doubles as an adoption path for the published corpus.
+
+## References
+
+Figures cited from external studies are marked [ref needed] until a source link is added: CloudRift's SGLang tests on the RTX PRO 6000, Mavrin's gpt-oss reproduction, the 2026 harness-design study (condenser, tool interface, and planning results), Sidhu's harness study, and DeepSWE's shared slice. These figures inform lever choices, so each needs a verifiable source before the first campaign is designed around it.
+
+## Open questions
+
+- [x] Implementation language for the harness core: Rust (adopted Dec 2026; see Implementation language).
+- [x] Does Claude orchestration need the Agent SDK in the trial path? No: Claude is outside measured trials (resolved Dec 2026; see Model roles).
+- [x] Default `budget_share` per stage and rollover: replaced by a shared pool with per-stage caps; unused budget stays in the pool (resolved Dec 2026; see Budget governor).
+- [ ] Should stages also have a minimum reserve held back for later stages, or are caps plus realized-share reporting enough to manage starvation?
+- [x] Per-repo clang-tidy profile for the `maintain` check: the upstream `.clang-tidy` where it exists (a fixed Quarry profile otherwise), scored as a delta against a baseline precomputed at the task SHA; the profile hash is recorded as a task attribute (resolved Dec 2026).
+- [ ] Which additional measurement rules surface during the first build (the pipeline rules are not exhaustive).
+- [ ] Can targeted test selection be derived from CTest labels in KDE repos, or does it need a coverage map built per SHA?
+- [ ] Is clangd indexing fast enough to build per task SHA, or should indexes be shared across nearby SHAs?
+- [x] Default edit format for the first campaign: search and replace, with unified diff as the comparison arm (resolved Nov 2026; see Edit protocol).
+- [x] One primary class per trial or multiple: one primary class for the regression, secondary classes as flags (resolved Dec 2026; see Classifier).
+- [x] Does the stuck nudge count as a harness intervention? Yes; reported as `recovered_after_nudge` (resolved Dec 2026; see Stuck detector).
+- [ ] What wall-clock safety cap and build-minute pool are realistic once the build-cycle timing check is done?
+- [x] Should the harness support sub-agents in v1? No; listed in v1 non-goals (resolved Dec 2026).
+- [x] For `native_format`, harness-rendered Harmony against vLLM's completions endpoint, not the Responses API (resolved Dec 2026; confirm against the pinned vLLM version).
+- [x] Under `bash_only`, the agent sees raw compiler output; diagnostics are parsed offline for the classifier (resolved Dec 2026).
+- [ ] Should the `scope` stage's feasibility prediction ever gate a trial (an abstain outcome), once its calibration has been measured?
+- [ ] Which mechanism detects write attempts on read-only mounts by processes outside harness tools: audit rules or an eBPF hook?
+- [ ] Does vLLM offer a batch-invariant serving mode that would allow concurrent measured trials without changing outputs, and is the throughput gain worth the validation cost?
