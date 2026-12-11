@@ -37,7 +37,7 @@ It needs no host changes.
 - [ ] Maintainer: review and merge with a merge commit, as for PR #1.
 
 **After the first checks have run**
-- [ ] Maintainer: protect `main` on GitHub. Require a PR and passing checks, and block force pushes and deletion.
+- [ ] Maintainer: protect `main` on GitHub. Require a PR and passing checks, and block force pushes and deletion. Don't require an approving review.
 - [ ] Maintainer: turn on Dependabot alerts.
 - [ ] Update local `main`.
 - [ ] With approval, delete the merged branches, locally and on GitHub.
@@ -57,3 +57,5 @@ Tools for Qwen, containers, host changes, and the Docker fix.
 ## Decisions and notes
 
 - **Findings, December 11, 2026:** `main` has no protection on GitHub. Secret scanning and push protection are on; Dependabot alerts are off. Removing TLS support takes the dependency list from 64 to 38, and all tests still pass in a trial copy. A search for known private names in the unpushed work found none.
+- **Approving reviews:** GitHub won't require one, because the maintainer can't approve their own PRs.
+- **One PR:** the existing work goes in together, because the pieces depend on each other.
