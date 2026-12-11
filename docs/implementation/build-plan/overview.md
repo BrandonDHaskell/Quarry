@@ -31,12 +31,13 @@ Stages run in order. A stage starts once the previous one's "Done when" checks p
 
 ## Using the stage documents
 
-Stages 0 to 5 have the most detail. Stage 6 is an outline to fill in as earlier stages teach us more. Before a stage starts, its document is completed and approved. During the stage, it records progress and decisions.
+Stage 6 is the least certain, and splits into a document per part when its work begins. Before a stage starts, its document is completed and approved. During the stage, it records progress and decisions.
 
 ## After all stages are complete
 
 Ideas to come back to. They aren't part of any stage.
 
+- [ ] **More benchmark questions:** more detailed task descriptions, other agents, other models and LibreOffice tasks (see [Stage 6](stage-6-benchmark.md)).
 - [ ] **Chat about code:** add the file tools to `harness chat`, so the maintainer can ask follow-up questions. Until then, each agent run answers one question.
 
 ## How this relates to the design doc
@@ -64,7 +65,9 @@ Anything not listed here should follow the design doc and the [isolation runbook
 | Stage 1 runs under the maintainer's account | The harness runs as `quarry` | Qwen can only read one folder and can't run code |
 | Tests may run containers under the maintainer's account | Agent containers belong to `quarry` | Only harmless commands Claude wrote; the full check still runs as `quarry` |
 | The metering proxy waits until Stage 6 | Every model call goes through it | Simple limits are enough until benchmarking |
-| LibreOffice comes before KDE | KDE comes first | The maintainer chose this |
+| LibreOffice comes before KDE for the first large project | KDE comes first | The maintainer chose this; the benchmark still starts with KDE |
+| The first experiment skips `L1` to `L3` and OpenHands | They're built before the first experiment | It doesn't need them |
+| A small chance test comes before the go or no-go decision | All null calibration comes after it | The decision depends on it |
 | `quarry` gets no internet access, and its containers' host users get no local access either | `quarry` can use a proxy, and both can use local services | It's safer, and nothing needs the access yet |
 | Stage 3 runs one task per service start | One long-running service | Simpler while there's one agent; Stage 4 adds the queue |
 | Results are exported as a patch file and report | Results are exported as a Git branch | The maintainer reads the patch before any Git command uses it |

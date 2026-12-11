@@ -55,8 +55,13 @@ Work in this order.
 - [ ] For the final check, start from a fresh copy of the finished build and rebuild what changed, as the design says. A full build takes too long.
 
 **4. Prepare and run the task**
-- [ ] Write Qwen's instructions, hidden test and known fix. Keep the last two away from Qwen.
-- [ ] Confirm the hidden test fails before the fix and passes after it, and that the module's other tests pass both times. Run each six times.
+- [ ] Add a command that prepares a task from one past LibreOffice fix and a prepared version. It separates the fix from its test, then accepts the task only if:
+  - the hidden test fails before the fix and passes after it
+  - the module's other tests pass both times
+  - six runs of each all agree
+- [ ] Make it say why it rejected a task, and leave nothing behind when it does.
+- [ ] Use it to prepare both bugs. Keep each fix and hidden test away from Qwen.
+- [ ] Draft Qwen's instructions, and have the maintainer check they don't give away the fix.
 - [ ] Set the limits from the measurements below.
 - [ ] Rerun the sandbox checks with the new image, and pass Stage 3's safety gate again.
 - [ ] Let Qwen make up to three attempts, one at a time.
@@ -85,8 +90,17 @@ Start with these for the test builds, then replace them with measured values. An
 
 Stop Qwen's server during the first full build, to free its memory.
 
+## Who runs the builds
+
+Builds and tests are automated as far as possible. Either the maintainer or Claude can start them.
+
+- Claude may run unmodified LibreOffice, with its developers' own fixes and tests, in the sandbox under the maintainer's account.
+- **Claude asks before running several in a row, or one command that runs them all.**
+- Anything Qwen changes runs only as `quarry`, started by the maintainer.
+
 ## Done when
 
+- **Automated:** one command prepares and checks a task, and correctly rejects one whose test doesn't fail before the fix.
 - **Offline:** the prepared copy builds and runs its tests with no network.
 - **Fast enough:** rebuilding after a one-file change, and testing it, finishes within the limits.
 - **Fair task:** the hidden test fails before the known fix and passes after it.
@@ -107,6 +121,7 @@ Nothing is sent to the LibreOffice project in this stage.
 
 ## Decisions and notes
 
+- **Plan approved** by the maintainer on December 11, 2026.
 - **Findings, December 11, 2026,** from reading the local clone. Nothing was built:
   - It needs GCC 13 or Clang 18, or newer. Debian 13's compiler qualifies.
   - A setting called `CPPUNIT_TEST_NAME` picks which tests to run, and an unknown name is an error.
