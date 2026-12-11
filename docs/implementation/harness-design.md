@@ -969,6 +969,8 @@ Two external agents bracket Quarry: one minimal, one full-featured, both run und
 
 ## Build order
 
+> **Current order:** the [build plan](build-plan/overview.md) decides what is built when. It reaches a working agent first and returns to the steps below in its Stage 6. The exit criteria below still apply there, and the overview lists where the plan differs from this document.
+
 There is no calendar gate. The build proceeds in dependency order, and each step starts only when the previous step's exit criteria pass. A step that cannot meet its criteria stops the build at that point and is re-planned rather than worked around.
 
 **Host prerequisites** (operator setup, outside the harness build)

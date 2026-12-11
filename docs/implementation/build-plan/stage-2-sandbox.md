@@ -4,7 +4,7 @@
 
 **Status:** Not started
 
-**Read first:** Step 5 and the verification checklist in the [isolation runbook](../isolation-runbook.md), and "Environment plane" in the [harness design](../harness-design.md).
+**Read first:** the whole [isolation runbook](../isolation-runbook.md), and "Environment plane" in the [harness design](../harness-design.md).
 
 ## Who runs what
 
@@ -28,11 +28,27 @@ Nothing Qwen writes runs in this stage.
 - [ ] On timeout, stop the command and everything it started.
 - [ ] Save the changes as a diff, then remove the container and its writable layer.
 - [ ] Clean up containers left by a harness crash.
+- [ ] Record each container start, command, result, limit reached and removal in the event log from Stage 1.
+
+**First real build**
+- [ ] Build a container image with the compiler and libraries `polyfetch` needs. Ask before downloading anything.
+- [ ] Build `polyfetch` in the sandbox without network access, as the first real job.
 
 **Verification**
 - [ ] Write automated tests for every check below.
 - [ ] Write one script for the maintainer to run as `quarry`.
-- [ ] Compare the host with the runbook, and list anything missing for the maintainer to apply.
+- [ ] Make the script cover the runbook's whole verification checklist, not only the container checks.
+
+## Host setup
+
+The maintainer applies these; Claude compares them with the runbook and prepares any commands.
+
+- [ ] **Accounts (Steps 1 and 2):** `quarry` has no extra access, and the maintainer's home folder is closed to it.
+- [ ] **Folders (Steps 3 and 4):** one-way intake and export folders exist. Quarry itself has no intake repo.
+- [ ] **Containers (Step 5):** resource limits work, source snapshots are read-only, and writable layers have size limits.
+- [ ] **Secrets (Step 6):** no keys are stored for the harness.
+- [ ] **Service (Step 7):** the harness's system service is drafted. Stage 3 finishes it, once there's an agent to run.
+- [ ] **Network (Step 8):** `quarry` and its containers' host users can reach only this machine and the approved proxy.
 
 ## Done when
 
@@ -46,7 +62,11 @@ Nothing Qwen writes runs in this stage.
 | Outlive its time limit, including in the background | Stopped, with nothing left running |
 | Crash the harness mid-run | Next start cleans up |
 
-The maintainer has also run the verification script as `quarry`, and it passes.
+Also:
+
+- `polyfetch` builds in the sandbox, run by the maintainer as `quarry`.
+- The event log alone shows what the sandbox did.
+- The maintainer has run the verification script as `quarry`. Every runbook check passes, except those marked as needing the Stage 3 service or later baseline agents.
 
 ## Known problems to solve
 
@@ -56,7 +76,7 @@ The maintainer has also run the verification script as `quarry`, and it passes.
 
 ## Details to settle
 
-- Which base image to use and who downloads it.
+- Which base image to use, and how it reaches `quarry`.
 - Memory, CPU, process and time limits for `polyfetch`.
 
 ## Decisions and notes

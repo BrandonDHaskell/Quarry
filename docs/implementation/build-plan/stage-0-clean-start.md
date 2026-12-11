@@ -1,30 +1,59 @@
 # Stage 0: Clean start
 
-**Goal:** get the existing work onto `main`, with checks that catch mistakes automatically.
+**Goal:** get the existing work onto `main`, with checks that stop mistakes from being merged.
 
 **Status:** Not started
 
+## What this stage delivers
+
+One PR from `feat/harness-core`, containing:
+
+- the campaign flow and build order, which missed PR #1
+- the model server script and chat program
+- the build plan and Claude instructions
+- the checks and small fixes below
+
+It needs no host changes.
+
 ## Work items
 
-- [ ] Add a GitHub Actions workflow that runs formatting, Clippy and tests on each PR, and on `main`.
-- [ ] Give the workflow read-only access to the repo and no secrets.
-- [ ] Run a check for private details in the files and commits to be pushed.
-- [ ] With approval, push `feat/harness-core` and open a PR.
-- [ ] The maintainer reviews and merges.
+**Automatic checks**
+- [ ] Add `rust-toolchain.toml` at the repo root, pinning the Rust version so GitHub and local results match.
+- [ ] Add a GitHub Actions workflow for PRs and `main`. Run the formatting, Clippy and test commands from `CLAUDE.md`.
+- [ ] Check shell scripts with ShellCheck, and check that links between documents work.
+- [ ] Secure the workflow: use the `pull_request` trigger, read-only access, no secrets, no saved Git credentials, a time limit, and actions pinned by commit.
 
-The PR should include the design commit that missed PR #1 (campaign flow and build order), the chat work and these planning documents.
+**Harness package**
+- [ ] Set `publish = false` and the Apache-2.0 license in `Cargo.toml`, so it can't be published to crates.io by accident.
+- [ ] Remove encryption (TLS) support from the HTTP library. The harness only talks to the model on the same machine, and this removes many dependencies.
+
+**Public repo**
+- [ ] Add a short status and "how to run" section to `README.md`.
+- [ ] Keep a private list of names that must not be published in `docs/implementation/site/`. Check every new file, commit message and author address against it.
+
+**Review and merge**
+- [ ] Review the chat code and model server script for bugs, and fix what matters. Nobody has reviewed them yet.
+- [ ] With approval, push `feat/harness-core` and open the PR.
+- [ ] Maintainer: review and merge with a merge commit, as for PR #1.
+
+**After the first checks have run**
+- [ ] Maintainer: protect `main` on GitHub. Require a PR and passing checks, and block force pushes and deletion.
+- [ ] Maintainer: turn on Dependabot alerts.
+- [ ] Update local `main`.
+- [ ] With approval, delete the merged branches, locally and on GitHub.
 
 ## Done when
 
-- All GitHub checks pass on the PR.
-- A deliberate formatting error fails the same commands locally.
-- The maintainer has merged the PR, and the next stage branches from the updated `main`.
+- The checks pass on the PR without a model server.
+- The PR and its commits contain no private details.
+- The maintainer has merged the PR, and local `main` matches GitHub.
+- A test PR with a deliberate formatting error fails its checks and can't be merged. It's then closed.
+- Chat still works with the merged version.
 
-## Details to settle
+## Not in this stage
 
-- Whether to pin the Rust version in `rust-toolchain.toml`. Recommended: yes, so GitHub and local results match.
-- Whether to pin GitHub Actions by commit. Recommended: yes, because this is a public repo.
+Tools for Qwen, containers, host changes, and the Docker fix.
 
 ## Decisions and notes
 
-None yet.
+- **Findings, December 11, 2026:** `main` has no protection on GitHub. Secret scanning and push protection are on; Dependabot alerts are off. Removing TLS support takes the dependency list from 64 to 38, and all tests still pass in a trial copy. A search for known private names in the unpushed work found none.
