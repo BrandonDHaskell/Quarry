@@ -102,3 +102,4 @@ The questions and expected answers are written, and approved by the maintainer, 
 - **Qwen's tool calls, tested December 11, 2026:** streaming works, as do several calls in one reply and sending results back. When a reply is cut off partway through a call, the server drops the call silently, so it looks like an empty reply.
 - **Sampling:** the model's own default temperature is 1.0, so answers vary between runs. That's why each question is asked twice.
 - **Ripgrep:** use the installed program, not a Rust library, because Stage 3 will run the same program inside the sandbox.
+- **From the Stage 0 review:** the missing read timeout is the "server goes silent" work item above. Separately, Ctrl-C during a reply ends `harness chat` and loses the conversation, because only the line editor handles it. An agent run must instead stop cleanly and save its event log, so give the agent loop its own interrupt handling.

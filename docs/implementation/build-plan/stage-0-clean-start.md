@@ -32,7 +32,7 @@ It needs no host changes.
 - [x] Keep a private list of names that must not be published in `docs/implementation/site/`. Check every new file, commit message and author address against it.
 
 **Review and merge**
-- [ ] Review the chat code and model server script for bugs, and fix what matters. Nobody has reviewed them yet.
+- [x] Review the chat code and model server script for bugs, and fix what matters. Nobody has reviewed them yet.
 - [ ] With approval, push `feat/harness-core` and open the PR.
 - [ ] Maintainer: review and merge with a merge commit, as for PR #1.
 
@@ -63,3 +63,4 @@ Tools for Qwen, containers, host changes, and the Docker fix.
 - **CI uses no third-party actions** besides `actions/checkout`, pinned by commit. The runner image already has rustup and ShellCheck, and `rust-toolchain.toml` makes rustup install the pinned version.
 - **Link check is a small offline script** (`scripts/check-links.py`), not `lychee`. It checks relative links between tracked Markdown files, including `#anchors`, and skips web links so results don't depend on other sites. The maintainer approved this.
 - **Private names:** the list is `site/private-names.txt`, and `site/check-private.sh` scans the diff against `origin/main`, commit messages, author addresses, tracked files and file names. Run it before every push.
+- **Review, December 11, 2026:** fixed three things, with tests where there is logic: a chunk with both `reasoning` and `reasoning_content` failed to parse, empty piped input sent a blank prompt, and reasoning cut off with no answer left its line unterminated. The missing read timeout and Ctrl-C losing the conversation are deferred to Stage 1 and recorded there. `serve-qwen.sh` had no bugs.
