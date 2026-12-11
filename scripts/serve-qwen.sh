@@ -9,18 +9,29 @@ PORT=${QUARRY_VLLM_PORT:-8000}
 # vllm/vllm-openai:qwen4, pinned: Qwen4 needs vLLM >= 0.36, which is unreleased.
 IMAGE=${QUARRY_VLLM_IMAGE:-vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286}
 
-usage() { echo "usage: $0 start [bf16|fp8] | stop | logs | status" >&2; exit 2; }
+usage() { echo "usage: $0 start [bf16|fp8] [--trial] | stop | logs | status" >&2; exit 2; }
 
 start() {
-  local precision=$1 dir
+  local precision=bf16 dir arg
+  # Chat: all the context that fits, up to the model's 1M tokens.
+  local context=(--max-model-len auto)
+  for arg in "$@"; do
+    case $arg in
+      bf16 | fp8) precision=$arg ;;
+      # Trials: 256K tokens, with a 6 GiB KV cache (256K needs about 5.3 GiB).
+      --trial) context=(--max-model-len 262144 --kv-cache-memory-bytes 6G) ;;
+      *) usage ;;
+    esac
+  done
   case $precision in
     bf16) dir=Qwen4-35B-A3B-BF16 ;;
     fp8) dir=Qwen4-35B-A3B-FP8 ;;
-    *) usage ;;
   esac
   [[ -f $MODELS/$dir/config.json ]] || { echo "no model at $MODELS/$dir" >&2; exit 1; }
 
   # No --rm, so the logs of a failed start survive; `stop` removes the container.
+  # PYTORCH_ALLOC_CONF stops PyTorch rounding the 38 GB host-memory n-gram table
+  # up to 64 GB (it rounds pinned allocations to a power of two by default).
   # The published port must stay on 127.0.0.1: Docker bypasses host input rules.
   docker run -d --name "$NAME" \
     --gpus all --shm-size=8g \
@@ -29,18 +40,19 @@ start() {
     -v "$MODELS/$dir:/model:ro" \
     -v quarry-vllm-cache:/root/.cache \
     -e HF_HUB_OFFLINE=1 -e VLLM_NO_USAGE_STATS=1 \
+    -e PYTORCH_ALLOC_CONF=pinned_max_round_threshold_mb:1024 \
     -e VLLM_USE_RUST_FRONTEND=1 -e VLLM_ENGINE_READY_TIMEOUT_S=3600 \
     "$IMAGE" /model \
     --served-model-name "qwen4-$precision" \
     --trust-remote-code \
-    --max-model-len auto --max-num-seqs 1 \
+    "${context[@]}" --max-num-seqs 1 \
     --enable-prefix-caching \
     --disable-flashinfer-autotune \
     --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4
 }
 
 case ${1:-} in
-  start) start "${2:-bf16}" ;;
+  start) shift; start "$@" ;;
   stop) docker rm -f "$NAME" ;;
   logs) docker logs -f "$NAME" ;;
   status) docker ps -a --filter "name=^$NAME\$" ;;
