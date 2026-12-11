@@ -65,4 +65,7 @@ Anything not listed here should follow the design doc and the [isolation runbook
 | The metering proxy waits until Stage 6 | Every model call goes through it | Simple limits are enough until benchmarking |
 | LibreOffice comes before KDE | KDE comes first | The maintainer chose this |
 | `quarry` gets no internet access, and its containers' host users get no local access either | `quarry` can use a proxy, and both can use local services | It's safer, and nothing needs the access yet |
+| Stage 3 runs one task per service start | One long-running service | Simpler while there's one agent; Stage 4 adds the queue |
+| Results are exported as a patch file and report | Results are exported as a Git branch | The maintainer reads the patch before any Git command uses it |
+| The model server has no network at all | It runs on Docker's normal network | It runs code shipped with the model |
 | Each parallel agent has its own host user | All agents use the same one | Agents running together must not reach each other's files |

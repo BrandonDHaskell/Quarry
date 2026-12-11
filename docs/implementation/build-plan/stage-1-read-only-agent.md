@@ -77,7 +77,7 @@ All are settings, and each run records the ones it used.
 - **Special files:** refuse anything that isn't a regular file or folder, such as a pipe or device.
 - **Ripgrep:** run it without a shell or inherited environment. Pass the pattern with `-e`, paths after `--`, and use `--no-config`.
 - **Screen output:** remove terminal control codes from model text and file contents. Fix this in `harness chat` too.
-- **Instructions hidden in files:** a file could try to mislead Qwen. At this stage the worst result is a wrong answer. Check in Stage 3 whether file text can imitate the model's own control markers.
+- **Instructions hidden in files:** a file could try to mislead Qwen. At this stage the worst result is a wrong answer. File text can't imitate the model's main control markers: a test on December 11, 2026 showed the server treats them as ordinary text in tool results.
 
 ## Done when
 

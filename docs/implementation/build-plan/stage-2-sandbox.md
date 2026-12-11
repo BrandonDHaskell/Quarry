@@ -128,6 +128,7 @@ Also:
 
 ## Decisions and notes
 
+- **Plan approved** by the maintainer on December 11, 2026, including no internet access for `quarry` for now.
 - **Testing account:** the maintainer approved sandbox tests under their own account, limited to harmless commands Claude wrote.
 - **Prototype, December 11, 2026**, under the maintainer's account:
   - The runbook's container restrictions work, apart from disk limits, which need `quarry`'s storage.
