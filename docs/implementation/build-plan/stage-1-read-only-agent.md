@@ -95,7 +95,7 @@ The questions and expected answers are written, and approved by the maintainer, 
 - Editing, running commands and containers
 - Finding definitions with clangd (`symbol`) and searching by meaning
 - Shortening long histories; a run stops instead
-- Follow-up questions within a run
+- Follow-up questions within a run (saved for later in the [overview](overview.md#after-all-stages-are-complete))
 
 ## Decisions and notes
 

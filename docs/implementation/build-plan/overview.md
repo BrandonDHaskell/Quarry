@@ -32,6 +32,12 @@ Stages run in order. A stage starts once the previous one's "Done when" checks p
 
 Stages 0 to 3 have the most detail. Later ones are outlines to fill in as earlier stages teach us more. Before a stage starts, its document is completed and approved. During the stage, it records progress and decisions.
 
+## After all stages are complete
+
+Ideas to come back to. They aren't part of any stage.
+
+- [ ] **Chat about code:** add the file tools to `harness chat`, so the maintainer can ask follow-up questions. Until then, each agent run answers one question.
+
 ## How this relates to the design doc
 
 The [harness design](../harness-design.md) describes the full system, and its Build order starts with the benchmark machinery. This plan replaces that order until Stage 6.
@@ -58,4 +64,5 @@ Anything not listed here should follow the design doc and the [isolation runbook
 | Tests may run containers under the maintainer's account | Agent containers belong to `quarry` | Only harmless commands Claude wrote; the full check still runs as `quarry` |
 | The metering proxy waits until Stage 6 | Every model call goes through it | Simple limits are enough until benchmarking |
 | LibreOffice comes before KDE | KDE comes first | The maintainer chose this |
+| `quarry` gets no internet access, and its containers' host users get no local access either | `quarry` can use a proxy, and both can use local services | It's safer, and nothing needs the access yet |
 | Each parallel agent has its own host user | All agents use the same one | Agents running together must not reach each other's files |
