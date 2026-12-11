@@ -2,7 +2,7 @@
 
 **Goal:** get the existing work onto `main`, with checks that stop mistakes from being merged.
 
-**Status:** Not started
+**Status:** In progress
 
 ## What this stage delivers
 
@@ -18,18 +18,18 @@ It needs no host changes.
 ## Work items
 
 **Automatic checks**
-- [ ] Add `rust-toolchain.toml` at the repo root, pinning the Rust version so GitHub and local results match.
+- [x] Add `rust-toolchain.toml` at the repo root, pinning the Rust version so GitHub and local results match.
 - [ ] Add a GitHub Actions workflow for PRs and `main`. Run the formatting, Clippy and test commands from `CLAUDE.md`.
 - [ ] Check shell scripts with ShellCheck, and check that links between documents work.
 - [ ] Secure the workflow: use the `pull_request` trigger, read-only access, no secrets, no saved Git credentials, a time limit, and actions pinned by commit.
 
 **Harness package**
-- [ ] Set `publish = false` and the Apache-2.0 license in `Cargo.toml`, so it can't be published to crates.io by accident.
-- [ ] Remove encryption (TLS) support from the HTTP library. The harness only talks to the model on the same machine, and this removes many dependencies.
+- [x] Set `publish = false` and the Apache-2.0 license in `Cargo.toml`, so it can't be published to crates.io by accident.
+- [x] Remove encryption (TLS) support from the HTTP library. The harness only talks to the model on the same machine, and this removes many dependencies.
 
 **Public repo**
-- [ ] Add a short status and "how to run" section to `README.md`.
-- [ ] Keep a private list of names that must not be published in `docs/implementation/site/`. Check every new file, commit message and author address against it.
+- [x] Add a short status and "how to run" section to `README.md`.
+- [x] Keep a private list of names that must not be published in `docs/implementation/site/`. Check every new file, commit message and author address against it.
 
 **Review and merge**
 - [ ] Review the chat code and model server script for bugs, and fix what matters. Nobody has reviewed them yet.
@@ -59,3 +59,7 @@ Tools for Qwen, containers, host changes, and the Docker fix.
 - **Findings, December 11, 2026:** `main` has no protection on GitHub. Secret scanning and push protection are on; Dependabot alerts are off. Removing TLS support takes the dependency list from 64 to 38, and all tests still pass in a trial copy. A search for known private names in the unpushed work found none.
 - **Approving reviews:** GitHub won't require one, because the maintainer can't approve their own PRs.
 - **One PR:** the existing work goes in together, because the pieces depend on each other.
+- **Dependency count:** with TLS removed, `Cargo.lock` lists 79 packages instead of 118, and `cargo tree` shows 33 normal dependencies instead of 48. The earlier "64 to 38" counted differently; the drop is the same packages.
+- **CI uses no third-party actions** besides `actions/checkout`, pinned by commit. The runner image already has rustup and ShellCheck, and `rust-toolchain.toml` makes rustup install the pinned version.
+- **Link check is a small offline script** (`scripts/check-links.py`), not `lychee`. It checks relative links between tracked Markdown files, including `#anchors`, and skips web links so results don't depend on other sites. The maintainer approved this.
+- **Private names:** the list is `site/private-names.txt`, and `site/check-private.sh` scans the diff against `origin/main`, commit messages, author addresses, tracked files and file names. Run it before every push.
