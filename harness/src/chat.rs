@@ -56,13 +56,20 @@ fn parse_effort(level: &str) -> Result<String, String> {
 }
 
 pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
-    let mut chat = Chat::start(options)?;
     if io::stdin().is_terminal() {
-        interact(&mut chat)
+        interact(&mut Chat::start(options)?)
     } else {
-        // Piped input is one prompt, however many lines it has.
-        let prompt = io::read_to_string(io::stdin())?;
-        chat.ask(prompt.trim())
+        let input = io::read_to_string(io::stdin())?;
+        let prompt = piped_prompt(&input)?;
+        Chat::start(options)?.ask(prompt)
+    }
+}
+
+/// Piped input is one prompt, however many lines it has.
+fn piped_prompt(input: &str) -> Result<&str, &'static str> {
+    match input.trim() {
+        "" => Err("no prompt on standard input"),
+        prompt => Ok(prompt),
     }
 }
 
@@ -229,6 +236,10 @@ fn turn(
             }
         }
     });
+    // Ends a reasoning line that no answer followed, such as at a length limit.
+    if in_reasoning {
+        eprintln!();
+    }
     println!();
     let reply = result?;
 
@@ -284,6 +295,12 @@ mod tests {
         let text = "Solve this:\n\n// code\nint x;";
         assert_eq!(Input::parse(text), Input::Prompt(text));
         assert_eq!(Input::parse("/reset\nx"), Input::Prompt("/reset\nx"));
+    }
+
+    #[test]
+    fn empty_piped_input_is_rejected() {
+        assert_eq!(piped_prompt(" a\nb \n"), Ok("a\nb"));
+        assert!(piped_prompt(" \n\t").is_err());
     }
 
     #[test]
