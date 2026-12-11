@@ -1,0 +1,45 @@
+# Quarry build plan
+
+This is the order for building Quarry. The goal of the early stages is a working, sandboxed coding agent. Benchmarking comes last.
+
+## Stages
+
+| Stage | In brief | Status |
+|---|---|---|
+| [0. Clean start](stage-0-clean-start.md) | Add automatic checks and merge the existing work | Not started |
+| [1. Read-only agent](stage-1-read-only-agent.md) | Let Qwen read and search one folder to answer questions | Not started |
+| [2. Sandbox](stage-2-sandbox.md) | Build the locked-down container that agent code will run in | Not started |
+| [3. Coding agent](stage-3-coding-agent.md) | Secure Docker access, then let Qwen edit, build and test code | Not started |
+| [4. Parallel agents](stage-4-parallel-agents.md) | Run two, then four, agents that can't affect each other | Not started |
+| [5. LibreOffice](stage-5-libreoffice.md) | Work on a very large C++ project | Not started |
+| [6. Benchmark](stage-6-benchmark.md) | Measure which harness choices help | Not started |
+
+**Already working:** Qwen4 runs locally, and `harness chat` can talk to it. It has no tools yet.
+
+Stages run in order. A stage starts once the previous one's "Done when" checks pass, and there are no calendar deadlines.
+
+## Rules for every stage
+
+1. **Claude writes code; the maintainer operates the host.** Claude never uses `quarry` or makes host changes.
+2. **Qwen's code runs only as `quarry`, started by the maintainer.** Claude may test the sandbox under the maintainer's account, using only fixed, harmless commands Claude wrote.
+3. **Each agent gets its own sandbox**, even when agents work on unrelated tasks.
+4. **Diffs are the output.** An agent never changes the main copy of the code.
+5. **Benchmark trials run one at a time**, because sharing the GPU and CPU can change answers and timings.
+
+## Using the stage documents
+
+Stages 0 to 3 have the most detail. Later ones are outlines to fill in as earlier stages teach us more. Before a stage starts, its document is completed and approved. During the stage, it records progress and decisions.
+
+## How this relates to the design doc
+
+The [harness design](../harness-design.md) describes the full system, and its Build order starts with the benchmark machinery. This plan replaces that order until Stage 6.
+
+| Design step | Where it happens |
+|---|---|
+| 0. Contract | Stage 6; a simple event log starts in Stage 1 |
+| 1. Trial lifecycle | Stage 2 |
+| 2. Metering proxy and budgets | Basic limits in Stages 1 to 3; the proxy in Stage 6 |
+| 3. Minimal end-to-end trial | Agent and final check in Stage 3; the rest in Stage 6 |
+| 4 to 10 | Stage 6 |
+
+Parallel agents and LibreOffice (Stages 4 and 5) have no step in the design's Build order.

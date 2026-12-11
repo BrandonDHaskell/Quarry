@@ -25,3 +25,7 @@ rustc-ice-*.txt
 
 # Site-specific setup (host names, devices, local paths); kept out of version control
 docs/implementation/site/
+
+# Private Claude Code notes and settings for one machine
+CLAUDE.local.md
+.claude/settings.local.json

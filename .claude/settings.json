@@ -1,0 +1,26 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(~/.cargo/bin/cargo build *)",
+      "Bash(~/.cargo/bin/cargo check *)",
+      "Bash(~/.cargo/bin/cargo clippy *)",
+      "Bash(~/.cargo/bin/cargo fmt *)",
+      "Bash(~/.cargo/bin/cargo test *)",
+      "Bash(scripts/serve-qwen.sh status)"
+    ],
+    "ask": [
+      "Bash(docker *)",
+      "Bash(git push *)",
+      "Bash(gh pr create *)"
+    ],
+    "deny": [
+      "Bash(sudo *)",
+      "Bash(su *)",
+      "Bash(runuser *)",
+      "Bash(pkexec *)",
+      "Bash(machinectl *)",
+      "Bash(systemd-run --uid*)",
+      "Bash(gh pr merge *)"
+    ]
+  }
+}
