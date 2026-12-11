@@ -100,11 +100,22 @@ struct Choice {
     finish_reason: Option<String>,
 }
 
+// Separate fields, not a serde alias: a server mid-rename may send both
+// names in one chunk, and an alias would reject that as a duplicate.
 #[derive(Default, Deserialize)]
 struct Delta {
     content: Option<String>,
-    #[serde(alias = "reasoning_content")]
     reasoning: Option<String>,
+    reasoning_content: Option<String>,
+}
+
+impl Delta {
+    fn reasoning(&mut self) -> Option<String> {
+        self.reasoning
+            .take()
+            .filter(|t| !t.is_empty())
+            .or_else(|| self.reasoning_content.take())
+    }
 }
 
 pub struct Client {
@@ -195,8 +206,8 @@ fn read_stream(reader: impl BufRead, mut on_piece: impl FnMut(Piece)) -> Result<
         if chunk.usage.is_some() {
             reply.usage = chunk.usage;
         }
-        if let Some(choice) = chunk.choices.into_iter().next() {
-            if let Some(text) = choice.delta.reasoning.filter(|t| !t.is_empty()) {
+        if let Some(mut choice) = chunk.choices.into_iter().next() {
+            if let Some(text) = choice.delta.reasoning().filter(|t| !t.is_empty()) {
                 on_piece(Piece::Reasoning(&text));
                 reply.reasoning.push_str(&text);
             }
@@ -250,6 +261,16 @@ mod tests {
             "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\ndata: [DONE]\n",
         );
         assert_eq!(reply.unwrap().reasoning, "hm");
+    }
+
+    #[test]
+    fn accepts_both_reasoning_field_names_in_one_chunk() {
+        let reply = read(concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning\":\"hm\",\"reasoning_content\":\"hm\"}}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning\":null,\"reasoning_content\":\"!\"}}]}\n",
+            "data: [DONE]\n",
+        ));
+        assert_eq!(reply.unwrap().reasoning, "hm!");
     }
 
     #[test]
