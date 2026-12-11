@@ -71,7 +71,7 @@ Each part gets its own document when its work begins.
 - [ ] Repeat one identical trial 20 times, on each of several practice tasks, to see how much results vary by chance.
 - [ ] Measure Quarry, mini-SWE-agent and several tries per task on the final tasks.
 - [ ] Set aside tasks that are always or never solved, by a rule written beforehand. Aim for Quarry to solve 20% to 60%.
-- [ ] Work out how many trials the experiment needs, and how long that takes.
+- [ ] Work out how many trials the experiment needs, and how long that takes. Then ask the maintainer whether to run around the clock or only at night.
 
 **Go** if the room to improve is larger than the smallest effect we could detect, and the maintainer accepts the time needed. **Otherwise stop**, and change the tasks or model before building more.
 
@@ -120,12 +120,13 @@ Each part gets its own document when its work begins.
 
 ## Details to settle
 
-- Whether to run around the clock or at night.
+- Whether to run around the clock or at night. The maintainer decides in 6C, once real trials have been timed.
 - Which KDE libraries to use.
 - The remaining open questions in the design doc.
 
 ## Decisions and notes
 
+- **Plan approved** by the maintainer on December 11, 2026, including the narrower first experiment.
 - **One at a time:** measured trials don't run in parallel.
 - **KDE first:** its small libraries build quickly enough for hundreds of trials. This returns to the design doc's order.
 - **Chance test moved earlier:** the go or no-go decision needs to know how much results vary.

@@ -33,6 +33,10 @@ Stages run in order. A stage starts once the previous one's "Done when" checks p
 
 Stage 6 is the least certain, and splits into a document per part when its work begins. Before a stage starts, its document is completed and approved. During the stage, it records progress and decisions.
 
+## Decisions to come back to
+
+- [ ] **Experiment schedule:** run Stage 6's experiment around the clock or only at night? The maintainer decides in Stage 6C, once real trials have been timed.
+
 ## After all stages are complete
 
 Ideas to come back to. They aren't part of any stage.
