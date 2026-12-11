@@ -70,6 +70,7 @@ Its C++ client has no tests, and its rules allow no dependency except libcurl. S
 
 - [ ] Define a task file: source, image, instructions, build and test commands, expected tests, protected files and limits. Qwen never sees the hidden parts.
 - [ ] Add the tools, with the build and test commands taken from the task file, not from Qwen.
+- [ ] Add `--no-require-git` to ripgrep. The sandbox has no Git history, and without it ripgrep ignores `.gitignore` and searches build output.
 - [ ] Make the visible tests and their CMake file read-only.
 - [ ] Count the CPU time used by everything Qwen runs.
 - [ ] Detect a stuck agent that repeats the same action, edit or build error, and stop it.

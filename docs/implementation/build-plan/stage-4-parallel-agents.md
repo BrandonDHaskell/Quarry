@@ -112,6 +112,7 @@ Qwen doesn't have to fix every bug here. This stage tests whether agents can run
 
 ## Decisions and notes
 
+- **Plan approved** by the maintainer on December 11, 2026. The maintainer decides which diff to apply.
 - **Isolation:** agents are always isolated, even on unrelated tasks.
 - **Separate users are needed,** shown by tests on December 11, 2026, under the maintainer's account. They imitated a process that had escaped its container:
   - With the same user as another agent, it could read that agent's private file and was allowed to stop its processes.

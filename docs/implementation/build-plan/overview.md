@@ -31,7 +31,7 @@ Stages run in order. A stage starts once the previous one's "Done when" checks p
 
 ## Using the stage documents
 
-Stages 0 to 4 have the most detail. Later ones are outlines to fill in as earlier stages teach us more. Before a stage starts, its document is completed and approved. During the stage, it records progress and decisions.
+Stages 0 to 5 have the most detail. Stage 6 is an outline to fill in as earlier stages teach us more. Before a stage starts, its document is completed and approved. During the stage, it records progress and decisions.
 
 ## After all stages are complete
 
