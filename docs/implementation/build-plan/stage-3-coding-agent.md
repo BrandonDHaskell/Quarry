@@ -129,7 +129,9 @@ If all three attempts fail, stop and review the logs with the maintainer before 
 
 ## Decisions and notes
 
-- **Docker:** the maintainer asked for the fix to be part of this stage.
+- **Plan approved** by the maintainer on December 11, 2026.
+- **Docker:** the maintainer asked for the fix to be part of this stage. Other projects will use `sudo docker` afterwards. If that becomes a nuisance, rootless Docker is the alternative.
+- **Starting runs:** the maintainer starts them over SSH from another machine, with their other sessions on this one closed.
 - **Findings, December 11, 2026:**
   - The model server's container can reach the internet.
   - Both bugs are real. The first was reproduced directly, and the second by limiting the program's memory.

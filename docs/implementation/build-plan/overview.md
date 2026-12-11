@@ -27,10 +27,11 @@ Stages run in order. A stage starts once the previous one's "Done when" checks p
 5. **Each agent gets its own sandbox**, even when agents work on unrelated tasks.
 6. **Diffs are the output.** An agent never changes the main copy of the code.
 7. **Benchmark trials run one at a time**, because sharing the GPU and CPU can change answers and timings.
+8. **Interactive use and automated runs take turns.** The maintainer uses the harness to chat with and test Qwen when no automated run is going.
 
 ## Using the stage documents
 
-Stages 0 to 3 have the most detail. Later ones are outlines to fill in as earlier stages teach us more. Before a stage starts, its document is completed and approved. During the stage, it records progress and decisions.
+Stages 0 to 4 have the most detail. Later ones are outlines to fill in as earlier stages teach us more. Before a stage starts, its document is completed and approved. During the stage, it records progress and decisions.
 
 ## After all stages are complete
 
