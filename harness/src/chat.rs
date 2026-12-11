@@ -4,6 +4,9 @@ use std::error::Error;
 use std::io::{self, IsTerminal, Write};
 use std::time::Instant;
 
+use rustyline::error::ReadlineError;
+use rustyline::{Cmd, Config, DefaultEditor, KeyCode, KeyEvent, Modifiers};
+
 use crate::inference::{Client, Message, Piece, Reply, Role};
 
 const EFFORTS: [&str; 4] = ["off", "low", "high", "xhigh"];
@@ -53,66 +56,133 @@ fn parse_effort(level: &str) -> Result<String, String> {
 }
 
 pub fn run(options: &Options) -> Result<(), Box<dyn Error>> {
-    let client = Client::new(&options.url);
-    let model = match &options.model {
-        Some(model) => model.clone(),
-        None => client.first_model()?,
-    };
-    let mut effort = options.effort.clone();
-    let mut history = opening(options);
-    eprintln!("{model} at {} (effort: {effort})", options.url);
+    let mut chat = Chat::start(options)?;
+    if io::stdin().is_terminal() {
+        interact(&mut chat)
+    } else {
+        // Piped input is one prompt, however many lines it has.
+        let prompt = io::read_to_string(io::stdin())?;
+        chat.ask(prompt.trim())
+    }
+}
+
+/// Reads prompts with a line editor, which keeps a multi-line paste together.
+fn interact(chat: &mut Chat) -> Result<(), Box<dyn Error>> {
+    eprintln!(
+        "{} at {} (effort: {})",
+        chat.model, chat.options.url, chat.effort
+    );
     eprintln!(
         "/reset clears the conversation, /effort LEVEL changes effort, /quit or Ctrl-D exits"
     );
+    eprintln!("Enter sends, Alt-Enter adds a line");
 
-    let interactive = io::stdin().is_terminal();
-    let mut line = String::new();
+    let mut editor = DefaultEditor::with_config(Config::builder().bracketed_paste(true).build())?;
+    editor.bind_sequence(KeyEvent(KeyCode::Enter, Modifiers::ALT), Cmd::Newline);
     loop {
-        if interactive {
-            eprint!("\n> ");
-        }
-        line.clear();
-        if io::stdin().read_line(&mut line)? == 0 {
-            return Ok(());
-        }
-        match line.trim() {
-            "" => {}
-            "/quit" | "/exit" => return Ok(()),
-            "/reset" => {
-                history = opening(options);
+        eprintln!();
+        let input = match editor.readline("> ") {
+            Ok(input) => input,
+            Err(ReadlineError::Interrupted) => continue,
+            Err(ReadlineError::Eof) => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        editor.add_history_entry(&input)?;
+        match Input::parse(&input) {
+            Input::Empty => {}
+            Input::Quit => return Ok(()),
+            Input::Reset => {
+                chat.history = opening(chat.options);
                 eprintln!("conversation cleared");
             }
-            command if command.starts_with('/') => {
-                match command
-                    .strip_prefix("/effort ")
-                    .map(str::trim)
-                    .map(parse_effort)
-                {
-                    Some(Ok(level)) => {
-                        effort = level;
-                        eprintln!("effort: {effort}");
-                    }
-                    Some(Err(e)) => eprintln!("{e}"),
-                    None => eprintln!("unknown command: {command}"),
+            Input::Effort(level) => match parse_effort(level) {
+                Ok(level) => {
+                    chat.effort = level;
+                    eprintln!("effort: {}", chat.effort);
+                }
+                Err(e) => eprintln!("{e}"),
+            },
+            Input::Unknown(command) => eprintln!("unknown command: {command}"),
+            Input::Prompt(prompt) => {
+                if let Err(e) = chat.ask(prompt) {
+                    eprintln!("\nerror: {e}");
                 }
             }
-            prompt => {
-                history.push(Message::new(Role::User, prompt));
-                match turn(&client, &model, &history, &effort, options.show_reasoning) {
-                    Ok(reply) => history.push(Message {
-                        role: Role::Assistant,
-                        content: reply.content,
-                        reasoning: reply.reasoning,
-                    }),
-                    Err(e) => {
-                        // Drop the unanswered prompt so it can be sent again.
-                        history.pop();
-                        if !interactive {
-                            return Err(e);
-                        }
-                        eprintln!("\nerror: {e}");
-                    }
-                }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Input<'a> {
+    Empty,
+    Quit,
+    Reset,
+    Effort(&'a str),
+    Unknown(&'a str),
+    Prompt(&'a str),
+}
+
+impl<'a> Input<'a> {
+    fn parse(text: &'a str) -> Self {
+        let text = text.trim();
+        // Pasted code can start with a slash (a comment, say), so only a
+        // single line counts as a command.
+        if text.contains('\n') {
+            return Self::Prompt(text);
+        }
+        match text {
+            "" => Self::Empty,
+            "/quit" | "/exit" => Self::Quit,
+            "/reset" => Self::Reset,
+            _ => match text.strip_prefix("/effort ") {
+                Some(level) => Self::Effort(level.trim()),
+                None if text.starts_with('/') => Self::Unknown(text),
+                None => Self::Prompt(text),
+            },
+        }
+    }
+}
+
+struct Chat<'a> {
+    client: Client,
+    model: String,
+    effort: String,
+    history: Vec<Message>,
+    options: &'a Options,
+}
+
+impl<'a> Chat<'a> {
+    fn start(options: &'a Options) -> Result<Self, Box<dyn Error>> {
+        let client = Client::new(&options.url);
+        let model = match &options.model {
+            Some(model) => model.clone(),
+            None => client.first_model()?,
+        };
+        Ok(Self {
+            client,
+            model,
+            effort: options.effort.clone(),
+            history: opening(options),
+            options,
+        })
+    }
+
+    fn ask(&mut self, prompt: &str) -> Result<(), Box<dyn Error>> {
+        self.history.push(Message::new(Role::User, prompt));
+        let show = self.options.show_reasoning;
+        match turn(&self.client, &self.model, &self.history, &self.effort, show) {
+            Ok(reply) => {
+                self.history.push(Message {
+                    role: Role::Assistant,
+                    content: reply.content,
+                    reasoning: reply.reasoning,
+                });
+                Ok(())
+            }
+            Err(e) => {
+                // Drop the unanswered prompt so it can be sent again.
+                self.history.pop();
+                Err(e)
             }
         }
     }
@@ -207,5 +277,20 @@ mod tests {
         assert!(parse(&["--effort", "max"]).is_err());
         assert!(parse(&["--model"]).is_err());
         assert!(parse(&["--nope"]).is_err());
+    }
+
+    #[test]
+    fn a_multi_line_paste_is_one_prompt() {
+        let text = "Solve this:\n\n// code\nint x;";
+        assert_eq!(Input::parse(text), Input::Prompt(text));
+        assert_eq!(Input::parse("/reset\nx"), Input::Prompt("/reset\nx"));
+    }
+
+    #[test]
+    fn recognizes_commands() {
+        assert_eq!(Input::parse(" /reset "), Input::Reset);
+        assert_eq!(Input::parse("/effort low"), Input::Effort("low"));
+        assert_eq!(Input::parse("/nope"), Input::Unknown("/nope"));
+        assert_eq!(Input::parse("  "), Input::Empty);
     }
 }
