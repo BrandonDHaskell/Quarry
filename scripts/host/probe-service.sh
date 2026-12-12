@@ -35,6 +35,9 @@ settings=(
 # Settings that only work together with ProtectHome=tmpfs.
 needs_home() { [[ $1 == BindPaths=* || $1 == BindReadOnlyPaths=* ]]; }
 
+# Single quotes on purpose: this expands in the bash that systemd-run starts
+# as quarry, not here.
+# shellcheck disable=SC2016
 script='
 pidfile=$XDG_RUNTIME_DIR/libpod/tmp/pause.pid
 end_pause() { [ -f "$pidfile" ] && kill "$(cat "$pidfile")" 2>/dev/null; sleep 0.3; }

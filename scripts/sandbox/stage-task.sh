@@ -28,7 +28,9 @@ die() { echo "stage-task.sh: $*" >&2; exit 1; }
 [ -f "$from/source" ] || die "$from/source is missing"
 [ -d "$from/hidden" ] || die "$from/hidden/ is missing"
 read -r repo commit rest <"$from/source" || true
-[ -n "${repo:-}" ] && [ -n "${commit:-}" ] && [ -z "${rest:-}" ] || die "source must be one line: REPO COMMIT"
+if [ -z "${repo:-}" ] || [ -z "${commit:-}" ] || [ -n "${rest:-}" ]; then
+  die "source must be one line: REPO COMMIT"
+fi
 case $repo in
   "$(dirname "$tasks")"/*.git) ;;
   *) die "the source repo must be an intake repo, not $repo" ;;
