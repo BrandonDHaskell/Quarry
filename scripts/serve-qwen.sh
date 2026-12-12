@@ -11,6 +11,28 @@ IMAGE=${QUARRY_VLLM_IMAGE:-vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d8
 
 usage() { echo "usage: $0 start [bf16|fp8] [--trial] | stop | logs | status" >&2; exit 2; }
 
+state() { docker inspect --format '{{.State.Status}}' "$NAME" 2>/dev/null || true; }
+
+# Loading takes minutes, and until it finishes Docker accepts connections on the
+# port and then resets them, so wait for the API itself to answer.
+wait_ready() {
+  local deadline=$((SECONDS + 3600)) now
+  echo "waiting for the model server to load (Ctrl-C stops waiting, not the server)" >&2
+  until curl --silent --fail --max-time 5 --output /dev/null "http://127.0.0.1:$PORT/v1/models"; do
+    now=$(state)
+    if [[ $now != running ]]; then
+      echo "the model server stopped (${now:-removed}); see: $0 logs" >&2
+      exit 1
+    fi
+    if ((SECONDS >= deadline)); then
+      echo "the model server is not ready after an hour; see: $0 logs" >&2
+      exit 1
+    fi
+    sleep 5
+  done
+  echo "ready at http://127.0.0.1:$PORT/v1" >&2
+}
+
 start() {
   local precision=bf16 dir arg
   # Chat: all the context that fits, up to the model's 1M tokens.
@@ -29,7 +51,15 @@ start() {
   esac
   [[ -f $MODELS/$dir/config.json ]] || { echo "no model at $MODELS/$dir" >&2; exit 1; }
 
-  # No --rm, so the logs of a failed start survive; `stop` removes the container.
+  case $(state) in
+    "") ;;
+    running) echo "$NAME is already running; use: $0 stop" >&2; exit 1 ;;
+    # A stopped container from an earlier start would block the name. Its logs
+    # are kept until this point so a failed start can still be read.
+    *) docker rm "$NAME" >/dev/null ;;
+  esac
+
+  # No --rm, so the logs of a failed start survive until the next start or stop.
   # PYTORCH_ALLOC_CONF stops PyTorch rounding the 38 GB host-memory n-gram table
   # up to 64 GB (it rounds pinned allocations to a power of two by default).
   # The published port must stay on 127.0.0.1: Docker bypasses host input rules.
@@ -49,6 +79,7 @@ start() {
     --enable-prefix-caching \
     --disable-flashinfer-autotune \
     --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4
+  wait_ready
 }
 
 case ${1:-} in
