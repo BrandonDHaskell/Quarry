@@ -117,8 +117,8 @@ rm -f "$checks"
 say ""
 
 if [ -z "$snap" ]; then
-  say "no snapshot: skipping the build and crash tests"
-  say "$((fails + 1)) failed"
+  say "no snapshot: skipped the build and crash tests"
+  say "$fails failed"
   echo "report: $report"
   exit 1
 fi

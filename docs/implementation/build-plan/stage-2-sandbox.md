@@ -48,7 +48,7 @@ All are settings, and each run records the ones it used. The first four come fro
 Work in this order.
 
 **1. Container**
-- [ ] Start a rootless Podman container with the runbook's restrictions: no network, no capabilities, no new privileges, read-only image, and the limits above.
+- [x] Start a rootless Podman container with the runbook's restrictions: no network, no capabilities, no new privileges, read-only image, and the limits above.
 - [ ] Mount the source read-only, with a separate writable layer on top. As `quarry`, refuse a source that isn't a read-only snapshot.
 - [x] Mount protected test files read-only.
 - [x] Set every environment variable the command gets, including its home folder, language, time zone and number of build jobs. Never pass the host's.
@@ -59,7 +59,7 @@ Work in this order.
 - [x] Run one command at a time, with no input, and capture its output up to the cap.
 - [x] On timeout, kill and restart the container. This stops everything and keeps the edits, but empties `/tmp`.
 - [x] After a normal finish, do the same if the command left anything running.
-- [ ] Report memory kills, timeouts and full disks as ordinary results.
+- [x] Report memory kills, timeouts and full disks as ordinary results.
 
 **3. Finishing**
 - [x] Save the changes as a diff from a fresh container that sees the original and the changes. Support added, removed, renamed and binary files, links and permissions.
@@ -70,7 +70,7 @@ Work in this order.
 
 **4. Images and source**
 - [x] Write a container build file for `polyfetch`: compiler, CMake, Ninja, libcurl, Git and ripgrep, with the base image pinned. Ask before downloading anything.
-- [ ] Write commands for copying the image to `quarry` as a file through the intake folder, and checking it's the same image.
+- [x] Write commands for copying the image to `quarry` as a file through the intake folder, and checking it's the same image.
 - [ ] Write commands for turning a Git commit into a read-only snapshot, without its history.
 
 **5. Verification**
@@ -110,13 +110,13 @@ Work in this order.
 
 Claude prepares exact commands, with a check and an undo for each. The maintainer reviews and runs them.
 
-- [ ] **Accounts (runbook Steps 1 and 2):** confirm `quarry` has no extra access, and the maintainer's home folder is closed to it.
-- [ ] **Folders (Steps 3 and 4):** confirm the one-way intake and export folders. Quarry itself has no intake repo.
-- [ ] **Disk (Step 5):** set the btrfs options, size limits, two writable-layer slots and a 1 GiB slot for the full-disk check.
-- [ ] **Resource limits (Step 5):** confirm they work for `quarry`'s containers.
-- [ ] **Secrets (Step 6):** confirm no keys are stored for the harness.
-- [ ] **Service (Step 7):** draft it. Stage 3 finishes it, once there's an agent to run.
-- [ ] **Network (Step 8):** load Quarry's rules from their own service, so other software's rules aren't touched. Include the changes below.
+- [x] **Accounts (runbook Steps 1 and 2):** confirm `quarry` has no extra access, and the maintainer's home folder is closed to it.
+- [x] **Folders (Steps 3 and 4):** confirm the one-way intake and export folders. Quarry itself has no intake repo.
+- [x] **Disk (Step 5):** set the btrfs options, size limits, two writable-layer slots and a 1 GiB slot for the full-disk check.
+- [x] **Resource limits (Step 5):** confirm they work for `quarry`'s containers.
+- [x] **Secrets (Step 6):** confirm no keys are stored for the harness.
+- [x] **Service (Step 7):** draft it. Stage 3 finishes it, once there's an agent to run.
+- [x] **Network (Step 8):** load Quarry's rules from their own service, so other software's rules aren't touched. Include the changes below.
 
 **Changes to the runbook's network rules**
 - Don't use Debian's main nftables configuration, which erases other software's rules when loaded. Confirm Docker and Tailscale still work afterwards.
@@ -174,7 +174,7 @@ Also:
 - **Git's working files for the diff** live in the slot, on disk, rather than in `/tmp`: committing the original copies every file, which for LibreOffice is far more than 1 GB. That disk use counts against the slot's quota.
 - **Full-disk check, December 11, 2026:** the first run as `quarry` wrote zeros into a 64 GB slot. `/scratch` compresses with zstd, so zeros took almost no space, never reached the limit, and the check ran until its time limit. It now writes 2 GiB of random data into `upper/disk-test`, a third slot limited to 1 GiB, and finishes in seconds.
 - **Intake repo, December 11, 2026:** `git init --shared=0640` cleared the set-group-ID bit, so `HEAD`, `config`, `objects` and `refs` kept the maintainer's group and `quarry` couldn't read them. `stage-intake.sh` now makes the repo fresh with a plain `git init` under umask 0027, and checks that every file has group `quarry-intake` and isn't group-writable. Because the repo belongs to the maintainer, Git refuses to serve it to `quarry` ("dubious ownership"). `git -c safe.directory=...` doesn't help, since Git drops those settings for the local `upload-pack` process, so `verify.sh` passes the setting through `--upload-pack` instead (tested as another user in a user namespace).
-- **Full disk:** a btrfs quota limit probably fails writes with "Disk quota exceeded" (`EDQUOT`), not the runbook's "No space left on device". The harness accepts either, and its probe write catches both. The verification run as `quarry` will confirm which.
+- **Full disk, confirmed December 12, 2026:** a full btrfs quota slot fails writes with "Disk quota exceeded" (`EDQUOT`), not the runbook's "No space left on device". The harness accepts either, and its probe write catches both.
 - **Slot locks** wait up to a second: in the test suite, a process another thread was starting held a copy of a slot's lock file for a moment and made a slot look busy.
 - **Snapshots** check out the commit through a temporary Git index, not `git archive`, which leaves out files marked `export-ignore`. Submodules aren't included.
 - **Verification as `quarry`** needs the maintainer in `quarry-review` to read the report; the account isn't in it yet (runbook Step 1).
