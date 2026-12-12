@@ -53,7 +53,7 @@ All are settings, and each run records the ones it used.
 - [x] Cap each result's size and say when text was cut.
 - [x] Return unknown tools, bad arguments and failed calls to Qwen as errors, without crashing.
 - [x] Handle binary files, invalid text and very long lines.
-- [ ] Install ripgrep in the GitHub checks.
+- [x] Install ripgrep in the GitHub checks.
 
 **Agent loop**
 - [x] Add `harness agent`, with the limits above.
