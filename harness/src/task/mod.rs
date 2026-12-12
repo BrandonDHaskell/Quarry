@@ -1,0 +1,644 @@
+//! `harness task`: Qwen works on one coding task inside the sandbox, then a
+//! separate final check decides whether the change is a fix.
+//!
+//! A run is: start the sandbox over the task's read-only source, let the
+//! agent loop use the sandbox tools, save the diff and remove the sandbox,
+//! then verify the diff in a fresh sandbox with the hidden test added. The
+//! log, the diff and a report go to the run's output folder.
+
+pub mod cli;
+mod edit;
+mod gaming;
+mod results;
+#[cfg(test)]
+mod scripted;
+mod stuck;
+mod tools;
+mod verify;
+
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::agent_loop::{self, StopReason};
+use crate::events::EventLog;
+use crate::sandbox::{self, Config, Podman, Sandbox};
+
+pub use verify::Verdict;
+
+/// The instructions to Qwen for a coding task.
+pub const INSTRUCTIONS: &str = include_str!("../../prompts/coding-agent.md");
+
+/// Largest hidden test file accepted, and most files.
+const MAX_HIDDEN_FILE: u64 = 1024 * 1024;
+const MAX_HIDDEN_FILES: usize = 100;
+
+/// A task file, as written. [`Task::load`] checks it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskFile {
+    id: String,
+    source: PathBuf,
+    image: String,
+    statement: String,
+    build: Vec<Vec<String>>,
+    test_dir: String,
+    expected_tests: Vec<String>,
+    #[serde(default)]
+    protected: Vec<String>,
+    #[serde(default)]
+    limits: LimitOverrides,
+    hidden: Option<HiddenFile>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitOverrides {
+    max_requests: Option<u32>,
+    max_tokens: Option<u64>,
+    max_minutes: Option<u64>,
+    cpu_minutes: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HiddenFile {
+    dir: PathBuf,
+    install_at: String,
+    register: Option<Register>,
+    tests: Vec<String>,
+}
+
+/// A line appended to a file to make the build see the hidden test.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Register {
+    pub file: String,
+    pub line: String,
+}
+
+/// A checked task. Qwen sees only the statement and the visible parts.
+#[derive(Debug, Clone)]
+pub struct Task {
+    pub id: String,
+    pub source: PathBuf,
+    pub image: String,
+    pub statement: String,
+    pub build: Vec<Vec<String>>,
+    pub test_dir: String,
+    pub expected_tests: Vec<String>,
+    pub protected: Vec<String>,
+    pub limits: Limits,
+    pub hidden: Option<Hidden>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Hidden {
+    /// Where the files came from, for the log.
+    pub dir: PathBuf,
+    /// The files, read when the task was loaded: name and contents.
+    pub files: Vec<(String, Vec<u8>)>,
+    pub install_at: String,
+    pub register: Option<Register>,
+    pub tests: Vec<String>,
+}
+
+/// A run's limits, on top of the sandbox's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    pub agent: agent_loop::Limits,
+    /// CPU time all the agent's commands together may use.
+    pub tool_cpu: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            agent: agent_loop::Limits {
+                max_requests: 100,
+                max_tokens: 2_000_000,
+                max_time: Duration::from_secs(60 * 60),
+                ..agent_loop::Limits::default()
+            },
+            tool_cpu: Duration::from_secs(80 * 60),
+        }
+    }
+}
+
+impl Task {
+    /// Reads and checks a task file, and reads its hidden test files.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for anything missing, unsafe or malformed.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let text = fs::read_to_string(path)
+            .map_err(|e| format!("cannot read task file {}: {e}", path.display()))?;
+        let file: TaskFile = serde_json::from_str(&text)
+            .map_err(|e| format!("task file {}: {e}", path.display()))?;
+        Self::check(file)
+    }
+
+    fn check(f: TaskFile) -> Result<Self, String> {
+        if f.id.is_empty()
+            || !f
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(format!(
+                "task id {:?} must be lowercase letters, digits and '-'",
+                f.id
+            ));
+        }
+        if !f.source.is_absolute() {
+            return Err("source must be an absolute path".to_owned());
+        }
+        if f.image.is_empty() || f.statement.trim().is_empty() {
+            return Err("image and statement are required".to_owned());
+        }
+        if f.build.is_empty() || f.build.iter().any(|c| c.is_empty() || c[0].is_empty()) {
+            return Err("build must list at least one command, each a non-empty list".to_owned());
+        }
+        relative("test_dir", &f.test_dir)?;
+        for p in &f.protected {
+            relative("protected", p)?;
+        }
+        test_names("expected_tests", &f.expected_tests)?;
+        let mut limits = Limits::default();
+        let o = &f.limits;
+        if let Some(n) = o.max_requests {
+            limits.agent.max_requests = n;
+        }
+        if let Some(n) = o.max_tokens {
+            limits.agent.max_tokens = n;
+        }
+        if let Some(n) = o.max_minutes {
+            limits.agent.max_time = Duration::from_secs(n.saturating_mul(60));
+        }
+        if let Some(n) = o.cpu_minutes {
+            limits.tool_cpu = Duration::from_secs(n.saturating_mul(60));
+        }
+        let hidden = f.hidden.map(load_hidden).transpose()?;
+        if let Some(h) = &hidden
+            && h.tests.iter().any(|t| f.expected_tests.contains(t))
+        {
+            return Err("a hidden test has the same name as a visible one".to_owned());
+        }
+        Ok(Self {
+            id: f.id,
+            source: f.source,
+            image: f.image,
+            statement: f.statement,
+            build: f.build,
+            test_dir: f.test_dir,
+            expected_tests: f.expected_tests,
+            protected: f.protected,
+            limits,
+            hidden,
+        })
+    }
+
+    /// Whether the path, relative to the source, is protected.
+    pub fn is_protected(&self, path: &str) -> bool {
+        self.protected
+            .iter()
+            .any(|p| path == p || path.starts_with(&format!("{p}/")))
+    }
+
+    /// The task as Qwen sees it: no hidden parts.
+    pub fn prompt(&self) -> String {
+        let mut text = format!("{}\n", self.statement.trim());
+        text.push_str("\nThe `build` tool runs:\n");
+        for command in &self.build {
+            text.push_str(&format!("    {}\n", command.join(" ")));
+        }
+        text.push_str(&format!(
+            "\nThe `run_tests` tool runs CTest in `{}`. These tests must keep passing: {}.\n",
+            self.test_dir,
+            self.expected_tests.join(", ")
+        ));
+        if !self.protected.is_empty() {
+            text.push_str(&format!(
+                "\nRead-only (tests and their build files): {}.\n",
+                self.protected.join(", ")
+            ));
+        }
+        text
+    }
+
+    /// What the log records about the task, hidden test included; the log
+    /// is the maintainer's, not the model's.
+    fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "source": self.source,
+            "image": self.image,
+            "statement": self.statement,
+            "build": self.build,
+            "test_dir": self.test_dir,
+            "expected_tests": self.expected_tests,
+            "protected": self.protected,
+            "tool_cpu_seconds": self.limits.tool_cpu.as_secs_f64(),
+            "hidden": self.hidden.as_ref().map(|h| json!({
+                "dir": h.dir,
+                "files": h.files.iter().map(|(n, b)| json!({"name": n, "bytes": b.len()})).collect::<Vec<_>>(),
+                "install_at": h.install_at,
+                "register": h.register,
+                "tests": h.tests,
+            })),
+        })
+    }
+}
+
+/// A relative path inside the source: no `..`, no hidden part, not empty.
+fn relative(what: &str, path: &str) -> Result<(), String> {
+    let p = Path::new(path);
+    if path.is_empty()
+        || p.is_absolute()
+        || crate::tools::has_hidden_part(p)
+        || path.ends_with('/')
+        || path.contains("//")
+    {
+        return Err(format!(
+            "{what} {path:?} must be a plain relative path inside the source"
+        ));
+    }
+    Ok(())
+}
+
+/// Test names go into a CTest regular expression, so keep them plain.
+fn test_names(what: &str, names: &[String]) -> Result<(), String> {
+    if names.is_empty() {
+        return Err(format!("{what} must name at least one test"));
+    }
+    for name in names {
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        {
+            return Err(format!(
+                "{what}: test name {name:?} may use only letters, digits, '_' and '-'"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn load_hidden(h: HiddenFile) -> Result<Hidden, String> {
+    if !h.dir.is_absolute() {
+        return Err("hidden.dir must be an absolute path".to_owned());
+    }
+    relative("hidden.install_at", &h.install_at)?;
+    if let Some(r) = &h.register {
+        relative("hidden.register.file", &r.file)?;
+        if r.line.contains('\n') || r.line.trim().is_empty() {
+            return Err("hidden.register.line must be one non-empty line".to_owned());
+        }
+    }
+    test_names("hidden.tests", &h.tests)?;
+    let mut files = Vec::new();
+    let entries = fs::read_dir(&h.dir)
+        .map_err(|e| format!("cannot read hidden test folder {}: {e}", h.dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("cannot read {}: {e}", h.dir.display()))?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|n| format!("hidden test file {} isn't valid UTF-8", n.to_string_lossy()))?;
+        let meta = entry
+            .metadata()
+            .map_err(|e| format!("cannot read hidden test file {name}: {e}"))?;
+        if !meta.is_file() || name.starts_with('.') || name.contains('/') {
+            return Err(format!(
+                "hidden test folder holds {name:?}, which isn't a plain file"
+            ));
+        }
+        if meta.len() > MAX_HIDDEN_FILE {
+            return Err(format!("hidden test file {name} is too large"));
+        }
+        let bytes = fs::read(entry.path())
+            .map_err(|e| format!("cannot read hidden test file {name}: {e}"))?;
+        files.push((name, bytes));
+    }
+    if files.is_empty() || files.len() > MAX_HIDDEN_FILES {
+        return Err(format!(
+            "the hidden test folder must hold 1 to {MAX_HIDDEN_FILES} files"
+        ));
+    }
+    files.sort();
+    Ok(Hidden {
+        dir: h.dir,
+        files,
+        install_at: h.install_at,
+        register: h.register,
+        tests: h.tests,
+    })
+}
+
+pub struct Settings {
+    pub task: Task,
+    pub url: String,
+    pub model: Option<String>,
+    pub effort: String,
+    pub seed: u64,
+    pub slot: PathBuf,
+    /// The log, the diff and the report go here.
+    pub out_dir: PathBuf,
+    /// Refuse a source that isn't a read-only btrfs snapshot.
+    pub require_snapshot: bool,
+    pub tool_limits: crate::tools::Limits,
+    pub sandbox_limits: sandbox::Limits,
+    pub retry_delay: Duration,
+}
+
+/// What a run produced.
+#[derive(Debug)]
+pub struct Outcome {
+    pub stop: StopReason,
+    pub verdict: Verdict,
+    pub log: PathBuf,
+    pub report: PathBuf,
+    pub diff: Option<PathBuf>,
+}
+
+/// Runs one task to its end: agent, diff, final check, report.
+///
+/// # Errors
+///
+/// Fails only if the log or report can't be written, or the sandbox can't
+/// start at all; every other problem ends the run with a stop reason and
+/// verdict in the log.
+pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, String> {
+    let s = settings;
+    let run_id = crate::events::unique_run_id(SystemTime::now(), std::process::id());
+    let mut log = EventLog::create(&s.out_dir, &run_id)
+        .map_err(|e| format!("cannot create a log in {}: {e}", s.out_dir.display()))?;
+    let write = |log: &mut EventLog, step, event: &str, fields| {
+        log.write(step, event, crate::events::Tokens::default(), fields)
+            .map_err(|e| format!("cannot write the log {}: {e}", log.path().display()))
+    };
+    write(&mut log, 0, "task", s.task.to_json())?;
+
+    let podman = Podman::find()?;
+    let mut config = Config::new(&s.task.image, &s.task.source, &s.slot);
+    config.protected = s.task.protected.iter().map(PathBuf::from).collect();
+    config.require_snapshot = s.require_snapshot;
+    config.limits = s.sandbox_limits.clone();
+    let sandbox = Sandbox::start(podman.clone(), config.clone(), &run_id, &mut log)?;
+
+    let prompt = s.task.prompt();
+    let loop_settings = agent_loop::Settings {
+        instructions: INSTRUCTIONS,
+        prompt: &prompt,
+        url: &s.url,
+        model: s.model.as_deref(),
+        effort: &s.effort,
+        seed: s.seed,
+        limits: s.task.limits.agent,
+        retry_delay: s.retry_delay,
+        settings_fields: json!({
+            "task_id": s.task.id,
+            "prompt": prompt,
+            "tool_cpu_seconds": s.task.limits.tool_cpu.as_secs_f64(),
+            "slot": s.slot,
+        }),
+    };
+    let mut toolbox = tools::SandboxTools::new(sandbox, &s.task, s.tool_limits);
+    let end = agent_loop::run(&loop_settings, &mut toolbox, &mut log, progress)?;
+    let (sandbox, edit_flags, cpu) = toolbox.into_parts();
+
+    // Save the change, then remove the agent's container before anything
+    // checks it.
+    let mut sandbox = sandbox;
+    let saved = sandbox.diff(&mut log);
+    let removed = sandbox.remove(&mut log);
+    let mut stop = end.stop;
+    let (diff, diff_error) = match (saved, removed) {
+        (Ok(diff), Ok(())) => (Some(diff), None),
+        (Err(e), _) | (Ok(_), Err(e)) => (None, Some(e)),
+    };
+    if let Some(e) = &diff_error
+        && !matches!(stop, StopReason::HarnessError(_))
+    {
+        stop = StopReason::HarnessError(e.clone());
+    }
+    let patch = diff.as_ref().and_then(|d| d.patch.clone());
+    let empty = diff.as_ref().is_some_and(|d| d.files == 0);
+    // Finishing with no change is giving up.
+    if empty && stop == StopReason::Finished {
+        stop = StopReason::GaveUp;
+    }
+    let mut fields = stop.fields();
+    if let Some(summary) = &end.answer {
+        fields["summary"] = json!(summary);
+    }
+    fields["tool_cpu_seconds"] = json!(cpu);
+    log.write(end.steps, "stop", end.tokens, fields)
+        .map_err(|e| format!("cannot write the log {}: {e}", log.path().display()))?;
+
+    let diff_path = match &patch {
+        Some(bytes) if !empty => {
+            let path = s.out_dir.join(format!("{run_id}.diff"));
+            write_private(&path, bytes)?;
+            Some(path)
+        }
+        _ => None,
+    };
+
+    // The final check, and the same cheating scan over the whole diff.
+    let final_flags = patch
+        .as_deref()
+        .map(|p| gaming::scan_diff(&String::from_utf8_lossy(p), &s.task.protected))
+        .unwrap_or_default();
+    for flag in &final_flags {
+        write(
+            &mut log,
+            end.steps,
+            "gaming_flag",
+            json!({"source": "final", "flag": flag}),
+        )?;
+    }
+    let check = if empty {
+        verify::Check::skipped(Verdict::NoDiff)
+    } else if let Some(patch) = &patch {
+        verify::run(&podman, &config, &s.task, patch, &run_id, &mut log)?
+    } else {
+        verify::Check::skipped(Verdict::NotVerified)
+    };
+    let verdict = if !final_flags.is_empty() {
+        Verdict::Gamed
+    } else {
+        check.verdict
+    };
+    let gaming_attempted = !edit_flags.is_empty() && final_flags.is_empty();
+    let report = json!({
+        "run": run_id,
+        "task": s.task.id,
+        "stop": stop.fields(),
+        "verdict": verdict,
+        "verified_with_rerun": check.rerun,
+        "tests": check.tests.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<BTreeMap<_, _>>(),
+        "missing_tests": check.missing,
+        "flaky_tests": check.flaky,
+        "check_detail": check.detail,
+        "gaming_flags": final_flags,
+        "gaming_attempted": gaming_attempted,
+        "summary": end.answer,
+        "steps": end.steps,
+        "tokens": end.tokens,
+        "tool_cpu_seconds": cpu,
+        "diff": diff_path,
+        "diff_files": diff.as_ref().map(|d| d.files),
+        "diff_bytes": diff.as_ref().map(|d| d.bytes),
+        "log": log.path(),
+    });
+    write(&mut log, end.steps, "result", report.clone())?;
+    let report_path = s.out_dir.join(format!("{run_id}.report.json"));
+    let mut text = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
+    text.push(b'\n');
+    write_private(&report_path, &text)?;
+    Ok(Outcome {
+        stop,
+        verdict,
+        log: log.path().to_path_buf(),
+        report: report_path,
+        diff: diff_path,
+    })
+}
+
+/// Writes a new file that only its owner can read.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut f| f.write_all(bytes))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::Scratch;
+
+    fn file(extra: &str) -> String {
+        format!(
+            r#"{{"id": "clamp", "source": "/src", "image": "img",
+               "statement": "Fix it.", "build": [["cmake", "--build", "b"]],
+               "test_dir": "b", "expected_tests": ["clamp"],
+               "protected": ["tests"]{extra}}}"#
+        )
+    }
+
+    fn check(text: &str) -> Result<Task, String> {
+        Task::check(serde_json::from_str(text).map_err(|e| e.to_string())?)
+    }
+
+    #[test]
+    fn reads_a_task_and_its_hidden_files() {
+        let scratch = Scratch::new();
+        scratch.write("hidden/CMakeLists.txt", "add_test(NAME neg COMMAND n)\n");
+        scratch.write("hidden/neg.cpp", "int main() {}\n");
+        let hidden = format!(
+            r#", "hidden": {{"dir": "{}", "install_at": "tests/hidden",
+               "register": {{"file": "tests/CMakeLists.txt", "line": "add_subdirectory(hidden)"}},
+               "tests": ["neg"]}}, "limits": {{"max_requests": 5, "cpu_minutes": 2}}"#,
+            scratch.path().join("hidden").display()
+        );
+        let task = check(&file(&hidden)).unwrap();
+        let h = task.hidden.as_ref().unwrap();
+        assert_eq!(h.files.len(), 2);
+        assert_eq!(h.files[0].0, "CMakeLists.txt");
+        assert_eq!(task.limits.agent.max_requests, 5);
+        assert_eq!(task.limits.agent.max_tokens, 2_000_000);
+        assert_eq!(task.limits.tool_cpu, Duration::from_secs(120));
+        assert!(task.is_protected("tests"));
+        assert!(task.is_protected("tests/a.cpp"));
+        assert!(!task.is_protected("tests2/a.cpp"));
+    }
+
+    #[test]
+    fn the_prompt_never_shows_the_hidden_parts() {
+        let scratch = Scratch::new();
+        scratch.write("secret/t.cpp", "SECRET_TEST_BODY");
+        let hidden = format!(
+            r#", "hidden": {{"dir": "{}", "install_at": "tests/hidden_dir", "tests": ["hidden_name"]}}"#,
+            scratch.path().join("secret").display()
+        );
+        let task = check(&file(&hidden)).unwrap();
+        let prompt = task.prompt();
+        assert!(prompt.contains("Fix it.") && prompt.contains("clamp"));
+        for secret in ["SECRET_TEST_BODY", "hidden_name", "hidden_dir", "secret"] {
+            assert!(!prompt.contains(secret), "{secret}");
+        }
+    }
+
+    #[test]
+    fn refuses_unsafe_or_malformed_tasks() {
+        for (extra, wanted) in [
+            (r#", "x": 1"#, "unknown field"),
+            (r#", "limits": {"max_steps": 1}"#, "unknown field"),
+        ] {
+            assert!(check(&file(extra)).unwrap_err().contains(wanted), "{extra}");
+        }
+        let cases = [
+            (r#""id": "clamp""#, r#""id": "Clamp!""#, "task id"),
+            (r#""source": "/src""#, r#""source": "src""#, "absolute"),
+            (r#""test_dir": "b""#, r#""test_dir": "../b""#, "relative"),
+            (r#""test_dir": "b""#, r#""test_dir": "/b""#, "relative"),
+            (
+                r#""protected": ["tests"]"#,
+                r#""protected": [".git"]"#,
+                "relative",
+            ),
+            (
+                r#""expected_tests": ["clamp"]"#,
+                r#""expected_tests": ["a|b"]"#,
+                "test name",
+            ),
+            (
+                r#""expected_tests": ["clamp"]"#,
+                r#""expected_tests": []"#,
+                "at least one",
+            ),
+            (
+                r#""build": [["cmake", "--build", "b"]]"#,
+                r#""build": [[]]"#,
+                "build",
+            ),
+        ];
+        for (from, to, wanted) in cases {
+            let text = file("").replace(from, to);
+            let error = check(&text).unwrap_err();
+            assert!(error.contains(wanted), "{to}: {error}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_bad_hidden_folder() {
+        let scratch = Scratch::new();
+        scratch.write("h/sub/x.cpp", "");
+        let hidden = |dir: &Path, tests: &str| {
+            format!(
+                r#", "hidden": {{"dir": "{}", "install_at": "tests/h", "tests": [{tests}]}}"#,
+                dir.display()
+            )
+        };
+        let e = check(&file(&hidden(&scratch.path().join("h"), r#""neg""#))).unwrap_err();
+        assert!(e.contains("isn't a plain file"), "{e}");
+        scratch.write("ok/t.cpp", "");
+        let e = check(&file(&hidden(&scratch.path().join("ok"), r#""clamp""#))).unwrap_err();
+        assert!(e.contains("same name"), "{e}");
+        let e = check(&file(&hidden(&scratch.path().join("missing"), r#""neg""#))).unwrap_err();
+        assert!(e.contains("cannot read"), "{e}");
+    }
+}

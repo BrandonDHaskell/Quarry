@@ -9,6 +9,7 @@
 mod capture;
 pub mod check;
 pub mod cli;
+mod exec;
 mod podman;
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
@@ -164,6 +165,9 @@ pub struct Outcome {
     pub disk_full: bool,
     /// The command finished but left processes running; they were stopped.
     pub left_running: bool,
+    /// CPU time the container used during the command, from its cgroup;
+    /// `None` if the cgroup couldn't be read (a memory kill can remove it).
+    pub cpu_seconds: Option<f64>,
 }
 
 impl Outcome {
@@ -175,12 +179,16 @@ impl Outcome {
             "memory_killed": self.memory_killed,
             "disk_full": self.disk_full,
             "left_running": self.left_running,
+            "cpu_seconds": self.cpu_seconds,
             "output_bytes": self.output_bytes,
             "output_cut": self.output_cut,
             "output": self.output,
         })
     }
 }
+
+/// What [`Sandbox::exec`] returned.
+pub use exec::Exec;
 
 /// The saved changes.
 #[derive(Debug, Clone)]
@@ -427,16 +435,22 @@ impl Sandbox {
             }),
         )?;
         let oom_before = self.oom_kills();
+        let cpu_before = self.cpu_usec();
         let half = self.config.limits.output / 2;
         let mut restart_error = None;
+        let mut cpu_at_timeout = None;
         let done = {
             let podman = &self.podman;
             let name = &self.name;
+            let cgroup = self.cgroup.clone();
             capture::run(self.exec_command(argv), limit, half, half, || {
+                // Read before the restart, which may start a new cgroup.
+                cpu_at_timeout = cgroup.as_deref().and_then(cpu_usec);
                 restart_error = restart(podman, name).err();
             })
             .map_err(|e| format!("cannot run podman exec: {e}"))?
         };
+        let cpu_after = cpu_at_timeout.or_else(|| self.cpu_usec());
         if let Some(e) = restart_error {
             return Err(format!("cannot stop the timed-out command: {e}"));
         }
@@ -475,6 +489,9 @@ impl Sandbox {
             memory_killed,
             disk_full,
             left_running,
+            cpu_seconds: cpu_before
+                .zip(cpu_after)
+                .map(|(before, after)| after.saturating_sub(before) as f64 / 1e6),
         };
         write(log, step, "command_result", outcome.to_json())?;
         let reached = [
@@ -590,6 +607,44 @@ impl Sandbox {
         Ok(())
     }
 
+    /// A `podman exec` of `argv` as the agent, in the source folder, for a
+    /// caller that captures its output itself. The caller must bound its
+    /// time, for example with the container's `timeout`.
+    pub fn command(&self, argv: &[String]) -> std::process::Command {
+        self.exec_command(argv)
+    }
+
+    /// Runs a short helper command as the agent, with `input` on its
+    /// standard input, and returns its standard output separately. The
+    /// tools use it to read and write files. It is bounded by `limit`
+    /// inside the container, and keeps at most `max_stdout` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the sandbox isn't running or Podman can't be run.
+    pub fn exec(
+        &self,
+        argv: &[String],
+        input: Option<&[u8]>,
+        limit: Duration,
+        max_stdout: usize,
+    ) -> Result<Exec, String> {
+        if self.state != State::Running {
+            return Err("the sandbox isn't running".to_owned());
+        }
+        let mut args = vec!["exec".to_owned()];
+        if input.is_some() {
+            args.push("--interactive".to_owned());
+        }
+        args.push(format!("--user={0}:{0}", self.config.uid));
+        args.push(format!("--workdir={WORK_DIR}"));
+        args.push(self.name.clone());
+        let seconds = limit.as_secs().max(1).to_string();
+        args.extend(["timeout", "-s", "KILL", &seconds].map(String::from));
+        args.extend(argv.iter().cloned());
+        exec::run(self.podman.command(args), input, limit, max_stdout)
+    }
+
     fn exec_command(&self, argv: &[String]) -> std::process::Command {
         let user = format!("--user={0}:{0}", self.config.uid);
         let mut args = vec![
@@ -653,6 +708,10 @@ impl Sandbox {
         let path = path.trim().trim_start_matches('/');
         self.cgroup = (!path.is_empty()).then(|| Path::new("/sys/fs/cgroup").join(path));
         Ok(())
+    }
+
+    fn cpu_usec(&self) -> Option<u64> {
+        cpu_usec(self.cgroup.as_deref()?)
     }
 
     /// Memory kills counted for the container, which Podman doesn't report.
@@ -742,6 +801,14 @@ fn count_files(patch: &[u8]) -> usize {
         .split(|b| *b == b'\n')
         .filter(|line| line.starts_with(b"diff --git "))
         .count()
+}
+
+/// The cgroup's CPU time so far, in microseconds.
+fn cpu_usec(cgroup: &Path) -> Option<u64> {
+    let text = fs::read_to_string(cgroup.join("cpu.stat")).ok()?;
+    text.lines()
+        .find_map(|l| l.strip_prefix("usage_usec "))
+        .and_then(|v| v.trim().parse().ok())
 }
 
 fn write(log: &mut EventLog, step: u64, event: &str, fields: Value) -> Result<(), String> {

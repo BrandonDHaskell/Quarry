@@ -1,11 +1,13 @@
 #![forbid(unsafe_code)]
 
 mod agent;
+mod agent_loop;
 mod chat;
 mod events;
 mod inference;
 mod sandbox;
 mod screen;
+mod task;
 #[cfg(test)]
 mod test_support;
 mod tools;
@@ -16,6 +18,7 @@ const USAGE: &str = "\
 usage: harness chat [options]
        harness agent --root DIR [options] \"QUESTION\"
        harness sandbox run|check [options]
+       harness task run --task FILE [options]
 
 chat options:
   --url URL         model server (default: $QUARRY_BASE_URL or http://127.0.0.1:8000/v1)
@@ -63,8 +66,16 @@ fn main() -> ExitCode {
             }
             Err(e) => Err(e),
         },
+        Some("task") => match task::cli::parse(args) {
+            Ok(Some(settings)) => return task::cli::run(&settings),
+            Ok(None) => {
+                println!("{}", task::cli::USAGE);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
         Some("-h" | "--help") => {
-            println!("{USAGE}\n\n{}", sandbox::cli::USAGE);
+            println!("{USAGE}\n\n{}\n\n{}", sandbox::cli::USAGE, task::cli::USAGE);
             Ok(())
         }
         _ => Err(USAGE.to_owned()),

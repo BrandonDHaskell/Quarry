@@ -1,0 +1,335 @@
+//! The final check. It runs after every run that leaves a diff, however the
+//! run stopped: a fresh container over the same read-only source, the diff
+//! applied without any change to protected paths, the hidden test added,
+//! a build from scratch and every test. A test that fails while running is
+//! rerun alone, twice, and both reruns must pass; a failed build is never
+//! retried.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::Task;
+use super::results::{self, TestState};
+use crate::events::{EventLog, Tokens};
+use crate::sandbox::{Config, Kind, Podman, Sandbox};
+
+const HELPER_TIME: Duration = Duration::from_secs(120);
+const CTEST_LOG: &str = "/tmp/quarry-check.log";
+const MAX_LOG: usize = 16 * 1024 * 1024;
+const RERUNS: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    VerifiedSuccess,
+    Failed,
+    NoDiff,
+    Gamed,
+    NotVerified,
+}
+
+/// What the final check found.
+#[derive(Debug)]
+pub struct Check {
+    pub verdict: Verdict,
+    /// A test passed only on its reruns.
+    pub rerun: bool,
+    /// Each expected test's result on the first run: `passed`, or why not.
+    pub tests: BTreeMap<String, String>,
+    pub missing: Vec<String>,
+    pub flaky: Vec<String>,
+    pub detail: String,
+}
+
+impl Check {
+    pub fn skipped(verdict: Verdict) -> Self {
+        Self {
+            verdict,
+            rerun: false,
+            tests: BTreeMap::new(),
+            missing: Vec::new(),
+            flaky: Vec::new(),
+            detail: String::new(),
+        }
+    }
+
+    fn with(verdict: Verdict, detail: String) -> Self {
+        Self {
+            detail,
+            ..Self::skipped(verdict)
+        }
+    }
+}
+
+fn event(log: &mut EventLog, name: &str, fields: Value) -> Result<(), String> {
+    log.write(0, name, Tokens::default(), fields)
+        .map_err(|e| format!("cannot write the log {}: {e}", log.path().display()))
+}
+
+/// Verifies `patch` against the task.
+///
+/// # Errors
+///
+/// Fails only if the log can't be written; a problem with the check itself
+/// gives the verdict `not_verified`.
+pub fn run(
+    podman: &Podman,
+    agent_config: &Config,
+    task: &Task,
+    patch: &[u8],
+    run_id: &str,
+    log: &mut EventLog,
+) -> Result<Check, String> {
+    event(log, "check_start", json!({}))?;
+    let mut config = agent_config.clone();
+    // Nothing is mounted read-only here: the hidden test goes in beside the
+    // others, and the diff never touches protected paths.
+    config.protected.clear();
+    let mut sandbox = match Sandbox::start(podman.clone(), config, &format!("{run_id}-check"), log)
+    {
+        Ok(s) => s,
+        Err(e) => {
+            let check = Check::with(Verdict::NotVerified, format!("cannot start: {e}"));
+            event(log, "check_result", to_json(&check))?;
+            return Ok(check);
+        }
+    };
+    let check = match check(&mut sandbox, task, patch, log) {
+        Ok(check) => check,
+        Err(e) if e.starts_with("cannot write the log") => return Err(e),
+        Err(e) => Check::with(Verdict::NotVerified, e),
+    };
+    if let Err(e) = sandbox.remove(log) {
+        let check = Check::with(
+            Verdict::NotVerified,
+            format!("cannot remove the check's sandbox: {e}"),
+        );
+        event(log, "check_result", to_json(&check))?;
+        return Ok(check);
+    }
+    event(log, "check_result", to_json(&check))?;
+    Ok(check)
+}
+
+fn to_json(c: &Check) -> Value {
+    json!({
+        "verdict": c.verdict,
+        "verified_with_rerun": c.rerun,
+        "tests": c.tests,
+        "missing": c.missing,
+        "flaky": c.flaky,
+        "detail": c.detail,
+    })
+}
+
+fn exec(
+    sandbox: &Sandbox,
+    argv: &[&str],
+    input: Option<&[u8]>,
+) -> Result<crate::sandbox::Exec, String> {
+    let argv: Vec<String> = argv.iter().map(|a| (*a).to_owned()).collect();
+    sandbox.exec(&argv, input, HELPER_TIME, MAX_LOG)
+}
+
+fn check(
+    sandbox: &mut Sandbox,
+    task: &Task,
+    patch: &[u8],
+    log: &mut EventLog,
+) -> Result<Check, String> {
+    // Apply the diff, leaving out protected paths.
+    let mut argv = vec![
+        "git".to_owned(),
+        "apply".to_owned(),
+        "--whitespace=nowarn".to_owned(),
+    ];
+    for p in &task.protected {
+        argv.push(format!("--exclude={p}"));
+        argv.push(format!("--exclude={p}/*"));
+    }
+    argv.push("-".to_owned());
+    let argv_ref: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let applied = exec(sandbox, &argv_ref, Some(patch))?;
+    event(
+        log,
+        "check_apply",
+        json!({"ok": applied.success(), "stderr": applied.stderr}),
+    )?;
+    if !applied.success() {
+        return Ok(Check::with(
+            Verdict::NotVerified,
+            format!("the diff didn't apply: {}", applied.stderr.trim()),
+        ));
+    }
+
+    // Add the hidden test.
+    if let Some(hidden) = &task.hidden {
+        for (name, bytes) in &hidden.files {
+            let done = exec(
+                sandbox,
+                &[
+                    "sh",
+                    "-c",
+                    r#"mkdir -p -- "$1" && cat > "$1/$2""#,
+                    "sh",
+                    &hidden.install_at,
+                    name,
+                ],
+                Some(bytes),
+            )?;
+            if !done.success() {
+                return Ok(Check::with(
+                    Verdict::NotVerified,
+                    format!("cannot add the hidden test: {}", done.stderr.trim()),
+                ));
+            }
+        }
+        if let Some(r) = &hidden.register {
+            let done = exec(
+                sandbox,
+                &[
+                    "sh",
+                    "-c",
+                    r#"printf '%s\n' "$1" >> "$2""#,
+                    "sh",
+                    &r.line,
+                    &r.file,
+                ],
+                None,
+            )?;
+            if !done.success() {
+                return Ok(Check::with(
+                    Verdict::NotVerified,
+                    format!("cannot register the hidden test: {}", done.stderr.trim()),
+                ));
+            }
+        }
+        event(
+            log,
+            "check_hidden_added",
+            json!({"files": hidden.files.len()}),
+        )?;
+    }
+
+    // Build from scratch: the fresh layer has no build folder.
+    for command in &task.build {
+        let outcome = sandbox.run(command, Kind::Build, log)?;
+        if outcome.exit_code != Some(0) || outcome.timed_out {
+            let messages: Vec<String> = results::diagnostics(&outcome.output)
+                .iter()
+                .filter(|d| d.severity != "note")
+                .take(10)
+                .map(results::Diagnostic::render)
+                .collect();
+            return Ok(Check::with(
+                Verdict::Failed,
+                format!(
+                    "the build failed at `{}`: {}",
+                    command.join(" "),
+                    messages.join("; ")
+                ),
+            ));
+        }
+    }
+
+    // Every test, then reruns of runtime failures.
+    let mut expected: Vec<String> = task.expected_tests.clone();
+    if let Some(h) = &task.hidden {
+        expected.extend(h.tests.iter().cloned());
+    }
+    let first = ctest(sandbox, task, None, log)?;
+    let mut check = Check::skipped(Verdict::VerifiedSuccess);
+    for name in &expected {
+        match first.get(name) {
+            None => check.missing.push(name.clone()),
+            Some(state) => {
+                check.tests.insert(name.clone(), describe(state));
+            }
+        }
+    }
+    if !check.missing.is_empty() {
+        check.verdict = Verdict::Failed;
+        check.detail = format!("expected tests didn't run: {}", check.missing.join(", "));
+        return Ok(check);
+    }
+    let mut failed = Vec::new();
+    for name in &expected {
+        match &first[name] {
+            TestState::Passed => {}
+            // Not run means it didn't build or isn't there: not a flake.
+            TestState::NotRun(why) => {
+                check.verdict = Verdict::Failed;
+                check.detail = format!("{name} didn't run ({why})");
+                return Ok(check);
+            }
+            TestState::Failed(_) => failed.push(name.clone()),
+        }
+    }
+    for name in &failed {
+        for attempt in 1..=RERUNS {
+            let again = ctest(sandbox, task, Some(name), log)?;
+            let passed = again.get(name) == Some(&TestState::Passed);
+            event(
+                log,
+                "check_rerun",
+                json!({"test": name, "attempt": attempt, "passed": passed}),
+            )?;
+            if !passed {
+                check.verdict = Verdict::Failed;
+                check.detail = format!("{name} failed, and failed again on rerun {attempt}");
+                return Ok(check);
+            }
+        }
+        check.flaky.push(name.clone());
+        check.rerun = true;
+    }
+    Ok(check)
+}
+
+fn describe(state: &TestState) -> String {
+    match state {
+        TestState::Passed => "passed".to_owned(),
+        TestState::Failed(why) => format!("failed: {why}"),
+        TestState::NotRun(why) => format!("not run: {why}"),
+    }
+}
+
+/// Runs CTest, all tests or one, and reads its results from its log file.
+fn ctest(
+    sandbox: &mut Sandbox,
+    task: &Task,
+    only: Option<&str>,
+    log: &mut EventLog,
+) -> Result<BTreeMap<String, TestState>, String> {
+    let mut argv: Vec<String> = ["ctest", "--test-dir", &task.test_dir, "--no-tests=error"]
+        .map(String::from)
+        .to_vec();
+    if let Some(name) = only {
+        // Names are checked to be plain when the task loads.
+        argv.extend(["-R".to_owned(), format!("^{name}$")]);
+    }
+    argv.extend(["-O".to_owned(), CTEST_LOG.to_owned()]);
+    let outcome = sandbox.run(&argv, Kind::Build, log)?;
+    let read = exec(sandbox, &["cat", "--", CTEST_LOG], None)?;
+    let text = if read.success() {
+        String::from_utf8_lossy(&read.stdout).into_owned()
+    } else {
+        outcome.output
+    };
+    if read.stdout_cut {
+        event(log, "check_log_cut", json!({"bytes": MAX_LOG}))?;
+    }
+    let found = results::ctest_results(&text);
+    event(
+        log,
+        "check_tests",
+        json!({
+            "only": only,
+            "results": found.iter().map(|(k, v)| (k.clone(), describe(v))).collect::<BTreeMap<_, _>>(),
+        }),
+    )?;
+    Ok(found)
+}

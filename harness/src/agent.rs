@@ -2,55 +2,18 @@
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
-use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::events::{EventLog, Tokens};
-use crate::inference::{self, Client, Message, Reply, Request, Role, Sampling};
-use crate::screen;
+use crate::agent_loop::{self, Context, ToolResult, Toolbox};
+pub use crate::agent_loop::{HARNESS_COMMIT, Limits, StopReason};
+use crate::events::EventLog;
 use crate::tools::{self, Call, SearchMode, Tools};
 
 /// The instructions to Qwen. They live in a file so they can be read and
 /// changed as text; the log records the full text of each run's copy.
 pub const INSTRUCTIONS: &str = include_str!("../prompts/agent.md");
-pub const HARNESS_COMMIT: &str = env!("QUARRY_HARNESS_COMMIT");
-
-const NO_TOOL_REMINDER: &str = "No tool call. Call a tool or `finish`.";
-/// Replies in a row with no tool call before the run stops as `gave_up`.
-const MAX_NO_ACTION: u32 = 3;
-const MAX_ATTEMPTS: u32 = 3;
-/// A rough upper bound on tokens per byte of new text, for the context check.
-const BYTES_PER_TOKEN: u64 = 3;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct Limits {
-    pub max_requests: u32,
-    pub max_tokens: u64,
-    #[serde(serialize_with = "seconds")]
-    pub max_time: Duration,
-    pub reply_tokens: u32,
-    #[serde(serialize_with = "seconds")]
-    pub idle_timeout: Duration,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            max_requests: 40,
-            max_tokens: 500_000,
-            max_time: Duration::from_secs(15 * 60),
-            reply_tokens: 16_384,
-            idle_timeout: crate::chat::IDLE_TIMEOUT,
-        }
-    }
-}
-
-fn seconds<S: serde::Serializer>(d: &Duration, s: S) -> Result<S::Ok, S::Error> {
-    s.serialize_f64(d.as_secs_f64())
-}
 
 pub struct Settings {
     pub question: String,
@@ -65,37 +28,6 @@ pub struct Settings {
     pub log_dir: PathBuf,
     /// The first retry waits this long, the second twice as long.
     pub retry_delay: Duration,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Budget {
-    Steps,
-    Tokens,
-    WallClock,
-    /// The next request might not fit in the model's context.
-    Context,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StopReason {
-    Finished,
-    GaveUp,
-    BudgetExhausted(Budget),
-    HarnessError(String),
-}
-
-impl StopReason {
-    fn fields(&self) -> Value {
-        match self {
-            Self::Finished => json!({"stop_reason": "finished"}),
-            Self::GaveUp => json!({"stop_reason": "gave_up"}),
-            Self::BudgetExhausted(budget) => {
-                json!({"stop_reason": "budget_exhausted", "budget": budget})
-            }
-            Self::HarnessError(error) => json!({"stop_reason": "harness_error", "error": error}),
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -114,341 +46,98 @@ pub struct Outcome {
 /// ends the run with a stop reason in the log.
 pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, String> {
     let run_id = crate::events::run_id(SystemTime::now(), std::process::id());
-    let log = EventLog::create(&settings.log_dir, &run_id)
+    let mut log = EventLog::create(&settings.log_dir, &run_id)
         .map_err(|e| format!("cannot create a log in {}: {e}", settings.log_dir.display()))?;
-    let mut run = Run {
-        settings,
-        client: Client::new(&settings.url, settings.limits.idle_timeout),
-        tools: Tools::new(
-            settings.root.clone(),
-            settings.ripgrep.clone(),
-            settings.tool_limits,
-        ),
-        log,
-        progress,
-        deadline: Instant::now() + settings.limits.max_time,
-        step: 0,
-        tokens: Tokens::default(),
-        messages: Vec::new(),
-        sent: 0,
-        last_usage: None,
+    let s = settings;
+    let loop_settings = agent_loop::Settings {
+        instructions: INSTRUCTIONS,
+        prompt: &s.question,
+        url: &s.url,
+        model: s.model.as_deref(),
+        effort: &s.effort,
+        seed: s.seed,
+        limits: s.limits,
+        retry_delay: s.retry_delay,
+        settings_fields: json!({
+            "question": s.question,
+            "root": s.root.path(),
+            "tool_limits": {
+                "view_lines": s.tool_limits.view_lines,
+                "view_bytes": s.tool_limits.view_bytes,
+                "search_results": s.tool_limits.search_results,
+                "search_bytes": s.tool_limits.search_bytes,
+                "search_seconds": s.tool_limits.search_time.as_secs_f64(),
+            },
+            "ripgrep": s.ripgrep,
+        }),
     };
-    let (stop, answer) = run.go()?;
-    let mut fields = stop.fields();
-    if let Some(answer) = &answer {
+    let mut toolbox = ReadOnly(Tools::new(s.root.clone(), s.ripgrep.clone(), s.tool_limits));
+    let end = agent_loop::run(&loop_settings, &mut toolbox, &mut log, progress)?;
+    let mut fields = end.stop.fields();
+    if let Some(answer) = &end.answer {
         fields["answer"] = json!(answer);
     }
-    run.event("stop", fields)?;
+    log.write(end.steps, "stop", end.tokens, fields)
+        .map_err(|e| format!("cannot write the log {}: {e}", log.path().display()))?;
     Ok(Outcome {
-        stop,
-        answer,
-        log: run.log.path().to_path_buf(),
+        stop: end.stop,
+        answer: end.answer,
+        log: log.path().to_path_buf(),
     })
 }
 
-struct Run<'a> {
-    settings: &'a Settings,
-    client: Client,
-    tools: Tools,
-    log: EventLog,
-    progress: &'a mut dyn Write,
-    deadline: Instant,
-    step: u64,
-    tokens: Tokens,
-    messages: Vec<Message>,
-    /// How many messages earlier requests already logged.
-    sent: usize,
-    last_usage: Option<inference::Usage>,
-}
+/// The read-only tools, over one folder on the host.
+struct ReadOnly(Tools);
 
-/// Why the loop ended, and the answer if Qwen finished.
-type End = (StopReason, Option<String>);
-
-impl Run<'_> {
-    fn event(&mut self, event: &str, fields: Value) -> Result<(), String> {
-        self.log
-            .write(self.step, event, self.tokens, fields)
-            .map_err(|e| format!("cannot write the log {}: {e}", self.log.path().display()))
+impl Toolbox for ReadOnly {
+    fn definitions(&self) -> Value {
+        tools::definitions()
     }
 
-    fn sampling(&self) -> Sampling {
-        // Qwen4's recommended settings for thinking mode.
-        Sampling {
-            temperature: 1.0,
-            top_p: 0.95,
-            top_k: 20,
-            min_p: 0.0,
-            seed: self.settings.seed,
-            max_tokens: self.settings.limits.reply_tokens,
-        }
-    }
-
-    fn go(&mut self) -> Result<End, String> {
-        let s = self.settings;
-        let tool_definitions = tools::definitions();
-        self.event(
-            "settings",
-            json!({
-                "question": s.question,
-                "root": s.root.path(),
-                "url": s.url,
-                "requested_model": s.model,
-                "effort": s.effort,
-                "sampling": self.sampling(),
-                "limits": s.limits,
-                "tool_limits": {
-                    "view_lines": s.tool_limits.view_lines,
-                    "view_bytes": s.tool_limits.view_bytes,
-                    "search_results": s.tool_limits.search_results,
-                    "search_bytes": s.tool_limits.search_bytes,
-                    "search_seconds": s.tool_limits.search_time.as_secs_f64(),
-                },
-                "ripgrep": s.ripgrep,
-                "harness_commit": HARNESS_COMMIT,
-                "instructions": INSTRUCTIONS,
-                "tools": tool_definitions,
-            }),
-        )?;
-
-        let model = match self.with_retries(|client| client.model(s.model.as_deref()))? {
-            Ok(model) => model,
-            Err(e) => return Ok(self.failed(&e)),
-        };
-        self.event(
-            "model",
-            json!({"model": model.id, "max_model_len": model.max_model_len}),
-        )?;
-
-        self.messages.push(Message::new(Role::System, INSTRUCTIONS));
-        self.messages
-            .push(Message::new(Role::User, s.question.as_str()));
-        let mut no_action = 0;
-        loop {
-            if let Some(end) = self.check_budgets(model.max_model_len)? {
-                return Ok(end);
-            }
-            self.step += 1;
-            let reply = match self.request(&model.id, &tool_definitions)? {
-                Ok(reply) => reply,
-                Err(e) => return Ok(self.failed(&e)),
-            };
-            let Some(usage) = reply.usage else {
-                return Ok((
-                    StopReason::HarnessError("the server reported no token counts".to_owned()),
-                    None,
-                ));
-            };
-            self.tokens.prompt = self.tokens.prompt.saturating_add(usage.prompt_tokens);
-            self.tokens.completion = self
-                .tokens
-                .completion
-                .saturating_add(usage.completion_tokens);
-            self.last_usage = Some(usage);
-            self.event(
-                "response",
-                json!({
-                    "finish_reason": reply.finish_reason,
-                    "reasoning": reply.reasoning,
-                    "content": reply.content,
-                    "tool_calls": reply.tool_calls,
-                    "usage": usage,
-                }),
-            )?;
-            let cut_off = reply.finish_reason.as_deref() == Some("length");
-            let calls = reply.tool_calls.clone();
-            self.messages.push(Message {
-                reasoning: reply.reasoning,
-                tool_calls: reply.tool_calls,
-                ..Message::new(Role::Assistant, reply.content)
-            });
-
-            if calls.is_empty() {
-                if cut_off {
-                    // Not drift: the reply ran out of room, possibly partway
-                    // through a call the server then dropped.
-                    let note = format!(
-                        "Your reply was cut off at the {}-token limit before it made a tool call. \
-                         Reason more briefly, then call a tool or `finish`.",
-                        s.limits.reply_tokens
-                    );
-                    self.event("cut_off_reminder", json!({"text": note}))?;
-                    self.messages.push(Message::new(Role::User, note));
-                    continue;
-                }
-                no_action += 1;
-                self.event("no_action_response", json!({"in_a_row": no_action}))?;
-                if no_action >= MAX_NO_ACTION {
-                    return Ok((StopReason::GaveUp, None));
-                }
-                self.event("no_action_reminder", json!({"text": NO_TOOL_REMINDER}))?;
-                self.messages
-                    .push(Message::new(Role::User, NO_TOOL_REMINDER));
-                continue;
-            }
-            no_action = 0;
-            for call in &calls {
-                if let Some(answer) = self.tool_call(call)? {
-                    return Ok((StopReason::Finished, Some(answer)));
-                }
-            }
-        }
-    }
-
-    /// Checks the limits before the next request.
-    fn check_budgets(&mut self, max_model_len: Option<u64>) -> Result<Option<End>, String> {
-        let limits = &self.settings.limits;
-        let budget = |b| Ok(Some((StopReason::BudgetExhausted(b), None)));
-        if self.step >= u64::from(limits.max_requests) {
-            return budget(Budget::Steps);
-        }
-        if Instant::now() >= self.deadline {
-            return budget(Budget::WallClock);
-        }
-        let new_bytes: usize = self.messages[self.sent..]
-            .iter()
-            .map(|m| serde_json::to_vec(m).map_or(0, |v| v.len()))
-            .sum();
-        let earlier = self
-            .last_usage
-            .map_or(0, |u| u.prompt_tokens.saturating_add(u.completion_tokens));
-        let prompt = earlier.saturating_add(new_bytes as u64 / BYTES_PER_TOKEN);
-        if self.tokens.total().saturating_add(prompt) > limits.max_tokens {
-            return budget(Budget::Tokens);
-        }
-        if let Some(max) = max_model_len
-            && prompt.saturating_add(u64::from(limits.reply_tokens)) > max
-        {
-            self.event(
-                "context_check",
-                json!({"estimated_prompt_tokens": prompt, "max_model_len": max}),
-            )?;
-            return budget(Budget::Context);
-        }
-        Ok(None)
-    }
-
-    fn request(
+    fn call(
         &mut self,
-        model: &str,
-        tools: &Value,
-    ) -> Result<Result<Reply, inference::Error>, String> {
-        let new: Vec<&Message> = self.messages[self.sent..].iter().collect();
-        self.event(
-            "request",
-            json!({
-                "model": model,
-                "effort": self.settings.effort,
-                "new_messages": new,
-            }),
-        )?;
-        self.sent = self.messages.len();
-        let messages = self.messages.clone();
-        let sampling = self.sampling();
-        let effort = self.settings.effort.clone();
-        let deadline = self.deadline;
-        self.with_retries(|client| {
-            client.chat(
-                &Request {
-                    model,
-                    messages: &messages,
-                    effort: &effort,
-                    tools: Some(tools),
-                    sampling: Some(sampling),
-                    deadline: Some(deadline),
-                },
-                |_| {},
-            )
-        })
-    }
-
-    /// Retries failures that happened before any reply arrived.
-    fn with_retries<T>(
-        &mut self,
-        mut attempt: impl FnMut(&Client) -> Result<T, inference::Error>,
-    ) -> Result<Result<T, inference::Error>, String> {
-        let mut delay = self.settings.retry_delay;
-        for number in 1.. {
-            match attempt(&self.client) {
-                Err(e) if e.is_retryable() && number < MAX_ATTEMPTS => {
-                    if Instant::now() + delay >= self.deadline {
-                        return Ok(Err(e));
-                    }
-                    self.event(
-                        "retry",
-                        json!({
-                            "attempt": number,
-                            "error": e.to_string(),
-                            "delay_ms": u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
-                        }),
-                    )?;
-                    thread::sleep(delay);
-                    delay *= 2;
-                }
-                result => return Ok(result),
-            }
-        }
-        unreachable!("the loop returns by the last attempt")
-    }
-
-    /// The stop reason for a failed request.
-    fn failed(&self, error: &inference::Error) -> End {
-        if Instant::now() >= self.deadline {
-            (StopReason::BudgetExhausted(Budget::WallClock), None)
-        } else {
-            (StopReason::HarnessError(error.to_string()), None)
-        }
-    }
-
-    /// Runs one tool call. Returns the answer if it was `finish`.
-    fn tool_call(&mut self, call: &inference::ToolCall) -> Result<Option<String>, String> {
-        let name = call.function.name.as_str();
-        self.event(
-            "tool_call",
-            json!({"id": call.id, "name": name, "arguments": call.function.arguments}),
-        )?;
-        let parsed = Call::parse(name, &call.function.arguments);
-        let result = match &parsed {
-            Err(message) => Err(message.clone()),
-            Ok(Call::Finish { answer }) => return Ok(Some(answer.clone())),
+        name: &str,
+        arguments: &str,
+        _cx: &mut Context,
+    ) -> Result<ToolResult, String> {
+        let result = match Call::parse(name, arguments) {
+            Err(message) => Err(message),
+            Ok(Call::Finish { answer }) => return Ok(ToolResult::Finish(answer)),
             Ok(Call::ViewFile {
                 path,
                 start_line,
                 end_line,
-            }) => self.tools.view_file(path, *start_line, *end_line),
+            }) => self.0.view_file(&path, start_line, end_line),
             Ok(Call::Search {
                 mode,
                 pattern,
                 path,
-            }) => self.tools.search(*mode, pattern, path.as_deref()),
+            }) => self.0.search(mode, &pattern, path.as_deref()),
         };
-        self.show(name, parsed.as_ref().ok(), result.is_ok());
-        let (ok, text) = match result {
-            Ok(text) => (true, text),
-            Err(message) => (false, format!("error: {message}")),
-        };
-        self.event(
-            "tool_result",
-            json!({"id": call.id, "ok": ok, "text": text}),
-        )?;
-        self.messages.push(Message::tool_result(&call.id, text));
-        Ok(None)
+        Ok(match result {
+            Ok(text) => ToolResult::Done { ok: true, text },
+            Err(message) => ToolResult::Done {
+                ok: false,
+                text: format!("error: {message}"),
+            },
+        })
     }
 
-    fn show(&mut self, name: &str, call: Option<&Call>, ok: bool) {
-        let detail = match call {
-            Some(Call::ViewFile {
+    fn describe(&self, name: &str, arguments: &str) -> String {
+        match Call::parse(name, arguments) {
+            Ok(Call::ViewFile {
                 path,
                 start_line,
                 end_line,
             }) => match (start_line, end_line) {
-                (None, None) => path.clone(),
+                (None, None) => path,
                 (start, end) => format!(
                     "{path} {}-{}",
                     start.unwrap_or(1),
                     end.map_or_else(|| "end".to_owned(), |e| e.to_string())
                 ),
             },
-            Some(Call::Search {
+            Ok(Call::Search {
                 mode,
                 pattern,
                 path,
@@ -457,18 +146,11 @@ impl Run<'_> {
                     SearchMode::Text => "text",
                     SearchMode::Files => "files",
                 };
-                let within = path
-                    .as_deref()
-                    .map(|p| format!(" in {p}"))
-                    .unwrap_or_default();
+                let within = path.map(|p| format!(" in {p}")).unwrap_or_default();
                 format!("{mode} {pattern:?}{within}")
             }
-            Some(Call::Finish { .. }) | None => String::new(),
-        };
-        let status = if ok { "" } else { "  (error)" };
-        let line = screen::one_line(&format!("{name} {detail}"), 160);
-        // Progress lines are a courtesy; the log is the record.
-        let _ = writeln!(self.progress, "  {line}{status}");
+            Ok(Call::Finish { .. }) | Err(_) => String::new(),
+        }
     }
 }
 
@@ -554,6 +236,7 @@ fn default_seed() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_loop::{Budget, NO_TOOL_REMINDER};
     use crate::test_support::{FakeServer, Scratch, Scripted, call, content, end, ripgrep};
 
     struct Setup {
