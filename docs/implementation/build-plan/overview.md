@@ -8,7 +8,7 @@ This is the order for building Quarry. The goal of the early stages is a working
 |---|---|---|
 | [0. Clean start](stage-0-clean-start.md) | Add automatic checks and merge the existing work | Done |
 | [1. Read-only agent](stage-1-read-only-agent.md) | Let Qwen read and search one folder to answer questions | Done |
-| [2. Sandbox](stage-2-sandbox.md) | Build the locked-down container that agent code will run in | Not started |
+| [2. Sandbox](stage-2-sandbox.md) | Build the locked-down container that agent code will run in | Done |
 | [3. Coding agent](stage-3-coding-agent.md) | Secure Docker access, then let Qwen edit, build and test code | Not started |
 | [4. Parallel agents](stage-4-parallel-agents.md) | Run two, then four, agents that can't affect each other | Not started |
 | [5. LibreOffice](stage-5-libreoffice.md) | Work on a very large C++ project | Not started |

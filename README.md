@@ -6,7 +6,7 @@ Quarry runs a local Qwen4 model as a C++ coding agent inside a sandbox, and will
 
 ## Status
 
-Early. Qwen4 runs locally. `harness chat` talks to it, and `harness agent` lets it answer questions about one folder by reading and searching it, without changing anything. It can't edit code or run commands yet. The [build plan](docs/implementation/build-plan/overview.md) lists the stages and where each one stands, and the [harness design](docs/implementation/harness-design.md) describes the full system.
+Early. Qwen4 runs locally. `harness chat` talks to it, and `harness agent` lets it answer questions about one folder by reading and searching it, without changing anything. A locked-down sandbox for running commands is built and verified, but the agent doesn't use it yet, so it can't edit code or run commands. The [build plan](docs/implementation/build-plan/overview.md) lists the stages and where each one stands, and the [harness design](docs/implementation/harness-design.md) describes the full system.
 
 ## How to run
 
@@ -36,6 +36,8 @@ harness/target/release/harness agent --root PATH/TO/PROJECT "How does the client
 ```
 
 The answer goes to standard output, with the files and lines it relies on. Progress and the path of the run's log go to standard error. Each run writes one JSONL log, readable only by you, under `$XDG_STATE_HOME/quarry/runs/` (default `~/.local/state/quarry/runs/`). Run `harness --help` for the limits you can set.
+
+The sandbox runs one command in a rootless Podman container with no network, over a read-only btrfs snapshot of the source, and saves the changes as a diff. It's meant to run under a separate, locked-down account; [`scripts/host/`](scripts/host/README.md) sets up the host, and `scripts/sandbox/verify.sh` checks it. Run `harness sandbox --help` for its options.
 
 ## License
 
