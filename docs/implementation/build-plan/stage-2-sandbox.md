@@ -2,7 +2,7 @@
 
 **Goal:** the harness can start, limit and remove a locked-down container. Qwen doesn't use it yet.
 
-**Status:** In progress
+**Status:** Done
 
 **Needs:** Stage 1 finished. The maintainer makes the host changes below, which need root.
 
@@ -74,7 +74,7 @@ Work in this order.
 - [x] Write commands for turning a Git commit into a read-only snapshot, without its history.
 
 **5. Verification**
-- [ ] Write automated tests for every attempt listed below. GitHub runs those that don't need containers; Claude runs the rest locally.
+- [x] Write automated tests for every attempt listed below. GitHub runs those that don't need containers; Claude runs the rest locally.
 - [x] Write one verification script for the maintainer, covering the runbook's whole checklist. It saves its report in the export folder, where Claude can read it.
 
 ## Design
