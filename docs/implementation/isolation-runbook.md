@@ -303,11 +303,12 @@ Environment=NO_PROXY=127.0.0.1,localhost
 
 # Filesystem
 ProtectHome=tmpfs
-BindPaths=/home/quarry
+# ProtectHome=tmpfs also empties /run/user, so the runtime folder is bound back in
+BindPaths=/home/quarry /run/user/QUARRY_UID
 BindReadOnlyPaths=/home/quarry-intake
 BindPaths=/home/quarry-export
 ProtectSystem=strict
-ReadWritePaths=/home/quarry /home/quarry-export /run/user/QUARRY_UID QDATA
+ReadWritePaths=/home/quarry /home/quarry-export QDATA
 PrivateTmp=yes
 ProtectProc=invisible
 

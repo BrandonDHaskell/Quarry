@@ -26,11 +26,13 @@ TimeoutStopSec=90
 # Filesystem: other homes are hidden, the OS is read-only, and quarry may
 # write only its home, the export folder, its runtime folder and QDATA.
 ProtectHome=tmpfs
-BindPaths=/home/quarry
+# ProtectHome=tmpfs also empties /run/user, so quarry's runtime folder, which
+# rootless Podman needs, is bound back in like its home.
+BindPaths=/home/quarry /run/user/@QUARRY_UID@
 BindReadOnlyPaths=/home/quarry-intake
 BindPaths=/home/quarry-export
 ProtectSystem=strict
-ReadWritePaths=/home/quarry /home/quarry-export /run/user/@QUARRY_UID@ @QDATA@
+ReadWritePaths=/home/quarry /home/quarry-export @QDATA@
 PrivateTmp=yes
 ProtectProc=invisible
 

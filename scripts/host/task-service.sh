@@ -63,7 +63,8 @@ case $action in
     check "$qdata" || true
     ;;
   containers)
-    # As quarry, without a login session.
+    # As quarry, without a login session, from a folder quarry can enter.
+    cd /
     runuser -u quarry -- env XDG_RUNTIME_DIR="/run/user/$uid" \
       podman ps --all --filter label=quarry.sandbox=1 --format '{{.Names}} {{.Status}}'
     ;;
