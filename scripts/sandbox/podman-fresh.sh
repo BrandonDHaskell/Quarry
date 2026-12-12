@@ -12,10 +12,11 @@ set -euo pipefail
 pidfile=${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is not set}/libpod/tmp/pause.pid
 [ -f "$pidfile" ] || exit 0
 pid=$(cat "$pidfile")
-[[ $pid =~ ^[0-9]+$ ]] || { echo "podman-fresh.sh: $pidfile doesn't hold a process ID" >&2; exit 1; }
+[[ $pid =~ ^[0-9]+$ ]] || { echo "podman-fresh.sh: ignoring $pidfile: not a process ID" >&2; exit 0; }
 # Only quarry's own pause process: check what the ID names before ending it.
-owner=$(ps -o user= -p "$pid" 2>/dev/null | tr -d ' ')
-command=$(ps -o comm= -p "$pid" 2>/dev/null | tr -d ' ')
+# The file can outlive its process; then there's nothing to end.
+owner=$(ps -o user= -p "$pid" 2>/dev/null | tr -d ' ' || true)
+command=$(ps -o comm= -p "$pid" 2>/dev/null | tr -d ' ' || true)
 case $command in
   catatonit | podman) ;;
   *) exit 0 ;; # gone, or the ID was reused
