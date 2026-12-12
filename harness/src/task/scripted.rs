@@ -161,6 +161,8 @@ fn setup(image: &str, script: Vec<Scripted>, flaky: bool) -> Setup {
             diff: 16 << 20,
         },
         retry_delay: Duration::from_millis(10),
+        replay: None,
+        export: None,
     };
     settings.task.limits.agent.idle_timeout = Duration::from_secs(10);
     Setup {
@@ -567,4 +569,33 @@ fn paths_outside_the_project_are_refused() {
     }
     assert!(results[1].contains("outside the project"));
     assert!(results[3].contains("relative"));
+}
+
+#[test]
+fn a_replay_runs_a_task_without_a_model_server() {
+    let Some(image) = enabled() else { return };
+    let mut s = setup(&image, Vec::new(), false);
+    let replay = json!({"name": "known fix", "turns": [
+        {"tool_calls": [{"name": "edit_file", "arguments": fix("0").1}]},
+        {"tool_calls": [{"name": "build", "arguments": {}}, {"name": "run_tests", "arguments": {}}]},
+        {"tool_calls": [{"name": "finish", "arguments": {"summary": "clamp negatives"}}]},
+    ]});
+    s.scratch.write("replay.json", replay.to_string());
+    s.settings.replay =
+        Some(crate::replay::Replay::load(&s.scratch.path().join("replay.json")).unwrap());
+    // Nothing listens here: a replay must not touch the network.
+    s.settings.url = "http://127.0.0.1:9/v1".to_owned();
+    s.settings.export = Some(s.scratch.path().join("export"));
+    let r = go(&s);
+    assert_eq!(r.outcome.stop, StopReason::Finished);
+    assert_eq!(r.outcome.verdict, Verdict::VerifiedSuccess);
+    assert!(s.server.requests().is_empty());
+    let settings = r.events.iter().find(|e| e["event"] == "settings").unwrap();
+    assert_eq!(settings["replay"], "known fix");
+    let exported = r.outcome.exported.unwrap();
+    let names: Vec<String> = fs::read_dir(&exported)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names.len(), 3, "{names:?}");
 }

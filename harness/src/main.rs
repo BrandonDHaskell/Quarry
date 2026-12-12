@@ -5,6 +5,7 @@ mod agent_loop;
 mod chat;
 mod events;
 mod inference;
+mod replay;
 mod sandbox;
 mod screen;
 mod task;
@@ -60,6 +61,7 @@ fn main() -> ExitCode {
         Some("sandbox") => match sandbox::cli::parse(args) {
             Ok(sandbox::cli::Options::Run(options)) => return sandbox::cli::run(options),
             Ok(sandbox::cli::Options::Check(options)) => return sandbox::cli::check(options),
+            Ok(sandbox::cli::Options::Clean) => return sandbox::cli::clean(),
             Ok(sandbox::cli::Options::Help) => {
                 println!("{}", sandbox::cli::USAGE);
                 Ok(())

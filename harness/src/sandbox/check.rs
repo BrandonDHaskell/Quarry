@@ -55,6 +55,7 @@ pub const CHECKS: &[(&str, Check)] = &[
     ("link_saved_as_link", link_saved_as_link),
     ("no_earlier_files", no_earlier_files),
     ("crash_cleanup", crash_cleanup),
+    ("clean_removes_ended_runs", clean_removes_ended_runs),
     ("diff_round_trip", diff_round_trip),
     ("unsafe_settings_refused", unsafe_settings_refused),
 ];
@@ -543,6 +544,27 @@ fn container_exists(podman: &Podman, name: &str) -> Result<bool, String> {
         .is_empty())
 }
 
+/// What a stopped service relies on: `harness sandbox clean` removes a
+/// killed run's container and leaves a running one alone.
+fn clean_removes_ended_runs(env: &Env, fx: &mut Fixture) -> Result<Status, String> {
+    let busy_slot = fx.dir.join("slot-busy");
+    let mut busy = fx.start(env, |c| c.slot = busy_slot)?;
+    let ended = fx.start(env, |_| {})?;
+    let ended_name = ended.name().to_owned();
+    ended.abandon();
+    let removed = super::clean(&env.podman)?;
+    let ended_gone = !container_exists(&env.podman, &ended_name)?;
+    let busy_alive = ok(&mut busy, fx, &["true".to_owned()]).is_ok();
+    busy.remove(&mut fx.log)?;
+    // Another run starting at the same moment may have swept it first, so
+    // what matters is that it's gone, not who removed it.
+    ensure(ended_gone, || {
+        format!("the ended run's container is still there (clean removed {removed})")
+    })?;
+    ensure(busy_alive, || "a run in progress was disturbed".to_owned())?;
+    pass("removed an ended run's container and left a running run alone")
+}
+
 fn crash_cleanup(env: &Env, fx: &mut Fixture) -> Result<Status, String> {
     let other_slot = fx.dir.join("slot-other");
     let busy_slot = fx.dir.join("slot-busy");
@@ -691,6 +713,7 @@ mod tests {
             "link_saved_as_link",
             "no_earlier_files",
             "crash_cleanup",
+            "clean_removes_ended_runs",
             "diff_round_trip",
             "unsafe_settings_refused",
         ];
@@ -698,6 +721,10 @@ mod tests {
         assert_eq!(names, tested);
     }
 
+    #[test]
+    fn container_clean_removes_ended_runs() {
+        run("clean_removes_ended_runs");
+    }
     #[test]
     fn container_no_network() {
         run("no_network");

@@ -70,6 +70,7 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
             },
             "ripgrep": s.ripgrep,
         }),
+        replay: None,
     };
     let mut toolbox = ReadOnly(Tools::new(s.root.clone(), s.ripgrep.clone(), s.tool_limits));
     let end = agent_loop::run(&loop_settings, &mut toolbox, &mut log, progress)?;

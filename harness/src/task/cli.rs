@@ -15,6 +15,9 @@ task options:
     --slot DIR        folder for the run's lock and writable layer
                       (default: $XDG_STATE_HOME/quarry/slots/0)
     --plain-source    allow a source that isn't a read-only btrfs snapshot
+    --export DIR      also copy the log, diff and report to DIR/TASK/RUN,
+                      readable by DIR's group
+    --replay FILE     scripted replies instead of a model (checks only)
     --url URL, --model ID, --effort LEVEL, --seed N   as for agent
   Prints one line per tool call, then the stop reason, verdict and report.
   Exits with 0 when the run completed, whatever the verdict.";
@@ -39,6 +42,8 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
     let mut model = None;
     let mut effort = "high".to_owned();
     let mut seed = None;
+    let mut export = None;
+    let mut replay = None;
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
@@ -46,6 +51,8 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
             "--out" => out = Some(PathBuf::from(value()?)),
             "--slot" => slot = Some(PathBuf::from(value()?)),
             "--plain-source" => plain = true,
+            "--export" => export = Some(PathBuf::from(value()?)),
+            "--replay" => replay = Some(crate::replay::Replay::load(&PathBuf::from(value()?))?),
             "--url" => url = value()?,
             "--model" => model = Some(value()?),
             "--effort" => effort = crate::chat::parse_effort(&value()?)?,
@@ -74,6 +81,8 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
         tool_limits: crate::tools::Limits::default(),
         sandbox_limits: crate::sandbox::Limits::default(),
         retry_delay: Duration::from_secs(1),
+        replay,
+        export,
     }))
 }
 
@@ -103,6 +112,9 @@ pub fn run(settings: &Settings) -> ExitCode {
     }
     eprintln!("report: {}", outcome.report.display());
     eprintln!("log: {}", outcome.log.display());
+    if let Some(dir) = &outcome.exported {
+        eprintln!("exported: {}", dir.display());
+    }
     if outcome.verdict == Verdict::VerifiedSuccess {
         eprintln!("The diff passed the final check. Read it before using it anywhere.");
     }

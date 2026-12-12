@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::events::{EventLog, Tokens};
-use crate::inference::{self, Client, Message, Reply, Request, Role, Sampling};
+use crate::inference::{self, Client, Message, ModelInfo, Reply, Request, Role, Sampling};
 use crate::screen;
 
 pub const HARNESS_COMMIT: &str = env!("QUARRY_HARNESS_COMMIT");
@@ -117,6 +117,30 @@ impl Context<'_> {
     }
 }
 
+/// Where replies come from: the model server, or a replay for tests and
+/// checks that must not use the network.
+pub trait Model {
+    /// # Errors
+    ///
+    /// As for [`Client::model`].
+    fn model(&self, wanted: Option<&str>) -> Result<ModelInfo, inference::Error>;
+
+    /// # Errors
+    ///
+    /// As for [`Client::chat`].
+    fn chat(&self, request: &Request) -> Result<Reply, inference::Error>;
+}
+
+impl Model for Client {
+    fn model(&self, wanted: Option<&str>) -> Result<ModelInfo, inference::Error> {
+        Client::model(self, wanted)
+    }
+
+    fn chat(&self, request: &Request) -> Result<Reply, inference::Error> {
+        Client::chat(self, request, |_| {})
+    }
+}
+
 /// The tools one kind of run offers the model.
 pub trait Toolbox {
     /// The tool definitions sent with every request.
@@ -157,6 +181,8 @@ pub struct Settings<'a> {
     pub retry_delay: Duration,
     /// Logged in the `settings` event, beside the loop's own settings.
     pub settings_fields: Value,
+    /// Replies from a replay instead of the server at `url`.
+    pub replay: Option<&'a crate::replay::Replay>,
 }
 
 /// How the loop ended, and the answer or summary if the model finished.
@@ -179,9 +205,14 @@ pub fn run(
     log: &mut EventLog,
     progress: &mut dyn Write,
 ) -> Result<End, String> {
+    let client = Client::new(settings.url, settings.limits.idle_timeout);
+    let model: &dyn Model = match settings.replay {
+        Some(replay) => replay,
+        None => &client,
+    };
     let mut run = Run {
         settings,
-        client: Client::new(settings.url, settings.limits.idle_timeout),
+        client: model,
         toolbox,
         log,
         progress,
@@ -203,7 +234,7 @@ pub fn run(
 
 struct Run<'a> {
     settings: &'a Settings<'a>,
-    client: Client,
+    client: &'a dyn Model,
     toolbox: &'a mut dyn Toolbox,
     log: &'a mut EventLog,
     progress: &'a mut dyn Write,
@@ -253,6 +284,7 @@ impl Run<'_> {
             ("harness_commit", json!(HARNESS_COMMIT)),
             ("instructions", json!(s.instructions)),
             ("tools", tool_definitions.clone()),
+            ("replay", json!(s.replay.map(|r| r.name.clone()))),
         ] {
             fields[key] = value;
         }
@@ -395,28 +427,25 @@ impl Run<'_> {
         let effort = self.settings.effort.to_owned();
         let deadline = self.deadline;
         self.with_retries(|client| {
-            client.chat(
-                &Request {
-                    model,
-                    messages: &messages,
-                    effort: &effort,
-                    tools: Some(tools),
-                    sampling: Some(sampling),
-                    deadline: Some(deadline),
-                },
-                |_| {},
-            )
+            client.chat(&Request {
+                model,
+                messages: &messages,
+                effort: &effort,
+                tools: Some(tools),
+                sampling: Some(sampling),
+                deadline: Some(deadline),
+            })
         })
     }
 
     /// Retries failures that happened before any reply arrived.
     fn with_retries<T>(
         &mut self,
-        mut attempt: impl FnMut(&Client) -> Result<T, inference::Error>,
+        mut attempt: impl FnMut(&dyn Model) -> Result<T, inference::Error>,
     ) -> Result<Result<T, inference::Error>, String> {
         let mut delay = self.settings.retry_delay;
         for number in 1.. {
-            match attempt(&self.client) {
+            match attempt(self.client) {
                 Err(e) if e.is_retryable() && number < MAX_ATTEMPTS => {
                     if Instant::now() + delay >= self.deadline {
                         return Ok(Err(e));
