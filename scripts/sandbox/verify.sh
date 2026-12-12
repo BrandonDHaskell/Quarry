@@ -1,8 +1,8 @@
 #!/bin/bash
-# Stage 2 verification. Run as quarry, in a full session
-# (sudo machinectl shell quarry@), after load-image.sh:
+# The runbook's verification checklist, run as quarry: by
+# quarry-verify.service, or in a full session (sudo machinectl shell quarry@):
 #
-#   /home/quarry-intake/stage2/verify.sh QDATA
+#   /home/quarry-intake/release/verify.sh QDATA
 #
 # Runs the isolation runbook's checklist and every harness container check,
 # builds polyfetch from a read-only snapshot, and kills a run to test the
@@ -21,10 +21,13 @@ slot0=$qdata/upper/0
 disk_test=$qdata/upper/disk-test
 intake_repo=/home/quarry-intake/polyfetch.git
 
+# New folders and files inherit the export folder's group. Don't chmod a
+# folder: quarry isn't in that group, so the kernel would drop the
+# set-group-ID bit, and later files would lose the group.
+umask 0027
 reports=/home/quarry-export/reports
 mkdir -p "$reports"
-chmod 2750 "$reports"
-report=$reports/stage2-verify-$(date -u +%Y%m%dT%H%M%SZ).txt
+report=$reports/verify-$(date -u +%Y%m%dT%H%M%SZ).txt
 install -m 0640 /dev/null "$report"
 fails=0
 
@@ -83,6 +86,21 @@ case $cgroup in
   *"user@$(id -u).service"*) row user_manager PASS "containers run under quarry's user manager" ;;
   *) row user_manager FAIL "cgroup $cgroup" ;;
 esac
+if [ -n "${INVOCATION_ID:-}" ]; then
+  row in_service INFO "running in a systemd service"
+  # ProtectHome=tmpfs: other homes don't exist here at all.
+  if [ ! -e "/home/$operator" ]; then row service_home_hidden PASS "/home/$operator isn't there"
+  else row service_home_hidden FAIL "/home/$operator is visible"; fi
+  # ProtectProc=invisible: other users' processes can't be seen.
+  others=$(ps -e -o user= | sort -u | grep -vx quarry | tr '\n' ' ')
+  if [ -z "$others" ]; then row service_processes_hidden PASS "only quarry's processes are visible"
+  else row service_processes_hidden FAIL "visible: $others"; fi
+fi
+if [ -n "$(ls -A /home/quarry-export/reports 2>/dev/null)" ]; then
+  bad=$(find /home/quarry-export \( -type d ! -perm -g+rx -o -type f ! -perm -g+r -o ! -group quarry-review \) -printf '%M %g %p\n' | head -5)
+  if [ -z "$bad" ]; then row export_readable PASS "the maintainer's group can read every export"
+  else row export_readable FAIL "$(echo "$bad" | tr '\n' ' ')"; fi
+fi
 say ""
 
 # Source snapshot

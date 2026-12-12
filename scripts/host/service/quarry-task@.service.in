@@ -1,0 +1,51 @@
+# One start runs one task as quarry, then exits: NAME is a folder in
+# /home/quarry-intake/tasks. Installed by scripts/host/task-service.sh,
+# which fills in @QUARRY_UID@ and @QDATA@. Not started at boot.
+[Unit]
+Description=Quarry task %i
+After=network-online.target user@@QUARRY_UID@.service quarry-egress.service
+Requires=quarry-egress.service user@@QUARRY_UID@.service
+
+[Service]
+Type=exec
+User=quarry
+Group=quarry
+Slice=quarry.slice
+WorkingDirectory=/home/quarry
+Environment=HOME=/home/quarry
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=QDATA=@QDATA@
+Environment=XDG_RUNTIME_DIR=/run/user/@QUARRY_UID@
+# So rootless Podman places containers under quarry's user manager.
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@QUARRY_UID@/bus
+ExecStart=/home/quarry-intake/release/run-task.sh %i
+# Containers belong to quarry's user manager, not this service, so stopping
+# the service leaves them; this removes every container whose run ended.
+ExecStopPost=/home/quarry-intake/release/harness sandbox clean
+TimeoutStopSec=90
+
+# Filesystem: other homes are hidden, the OS is read-only, and quarry may
+# write only its home, the export folder, its runtime folder and QDATA.
+ProtectHome=tmpfs
+BindPaths=/home/quarry
+BindReadOnlyPaths=/home/quarry-intake
+BindPaths=/home/quarry-export
+ProtectSystem=strict
+ReadWritePaths=/home/quarry /home/quarry-export /run/user/@QUARRY_UID@ @QDATA@
+PrivateTmp=yes
+ProtectProc=invisible
+
+# Kernel and privileges. NoNewPrivileges, ProtectControlGroups, PrivateUsers
+# and an empty CapabilityBoundingSet are left out because each breaks
+# rootless Podman (runbook Step 7); containers drop every capability.
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# New export files and folders must be readable by quarry-review; quarry
+# can't chmod a folder there without losing its set-group-ID bit.
+UMask=0027
+
+# No credentials: the trial host stores no keys (runbook Step 6).

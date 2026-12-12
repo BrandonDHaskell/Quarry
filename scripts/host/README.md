@@ -12,14 +12,13 @@ Set two values first: `OPERATOR`, your everyday account, and `QDATA`, quarry's f
 | 2 | `sudo scripts/host/scratch-options.sh apply "$(findmnt -no TARGET --target "$QDATA")"` | 5 |
 | 3 | `sudo scripts/host/quota-slots.sh apply "$QDATA"` | 5 |
 | 4 | `sudo scripts/host/egress.sh apply` | 8, changed |
-| 5 | `scripts/sandbox/stage-intake.sh PATH/TO/polyfetch`, as yourself | 4 |
-| 6 | In `sudo machinectl shell quarry@`: `/home/quarry-intake/stage2/load-image.sh`, then `/home/quarry-intake/stage2/verify.sh "$QDATA"` | checklist |
+| 5 | `scripts/sandbox/stage-release.sh TAG PATH/TO/polyfetch`, as yourself (Stage 3 replaced the Stage 2 copy) | 4 |
+| 6 | `sudo systemctl start quarry-verify` (Stage 3); in Stage 2 this ran in `sudo machinectl shell quarry@` | checklist |
 
 Step 2 edits `/etc/fstab` after saving a copy beside it. Step 3 turns on btrfs simple quotas for the whole filesystem. Step 4 loads only the `quarry_egress` table, from its own service, and records the other tables first, so `check` can confirm they're unchanged. It also shows whether Docker and Tailscale are still running.
 
 `verify.sh` saves its report in `/home/quarry-export/reports`, which you can read once you're in the `quarry-review` group (step 1).
 
-`quarry-harness.service` is a draft of the runbook's service unit, for Stage 3. Don't install it yet.
 
 ## Stage 3: Docker access
 
@@ -34,3 +33,20 @@ The maintainer's account leaves the `docker` group, which gives root access with
 | 5 | `sudo scripts/host/docker-group.sh check "$OPERATOR"` |
 
 `model-server.sh` installs `quarry-vllm@.service` (modes `bf16`, `fp8`, `bf16-trial`, `fp8-trial`), its start script in `/usr/local/libexec`, and `quarry-vllm-proxy.socket` and `.service`, which pass `127.0.0.1:8000` to vLLM's socket file, plus `/etc/sudoers.d/quarry-vllm`, which lets the operator start and stop each mode without a password and allows nothing else. Nothing starts at boot. `uninstall` removes them, and `docker-group.sh undo` puts the account back in the group.
+
+## Stage 3: the task service
+
+Nobody logs in as `quarry`. Two system services run its work, with the runbook's Step 7 settings: `quarry-task@NAME` runs one task and exits, and `quarry-verify` runs the verification checklist. Both run a tagged build from `/home/quarry-intake/release`, and neither starts at boot.
+
+| Order | Command |
+|---|---|
+| 1 | `git tag TAG`, then `scripts/sandbox/stage-release.sh TAG PATH/TO/polyfetch`, as yourself |
+| 2 | `scripts/sandbox/stage-task.sh TASK_FOLDER NAME` for each task, as yourself |
+| 3 | `sudo scripts/host/task-service.sh install "$QDATA"` |
+| 4 | `sudo systemctl start quarry-verify`, then read the newest report in `/home/quarry-export/reports` |
+| 5 | `sudo systemctl start --no-block quarry-task@NAME`; watch with `sudo journalctl -fu quarry-task@NAME` |
+| 6 | The run's log, diff and report are in `/home/quarry-export/runs/TASK/RUN` |
+
+`sudo systemctl stop quarry-task@NAME` stops a run; the service then runs `harness sandbox clean`, and `sudo scripts/host/task-service.sh containers` should list nothing. `uninstall` removes the units; the release and `quarry`'s files stay.
+
+A task folder holds `task.json`, `source` (an intake repo and commit), `hidden/`, and for checks `replay.json`, scripted replies that need no model. `run-task.sh` refreshes `quarry`'s mirror, makes the snapshot, loads the image if needed and runs the harness.

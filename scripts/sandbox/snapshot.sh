@@ -1,6 +1,6 @@
 #!/bin/bash
 # Turns a Git commit into a read-only btrfs snapshot for the sandbox, without
-# its history. Run as quarry, in a full session (sudo machinectl shell quarry@).
+# its history. Run as quarry: run-task.sh calls it from the task service.
 #
 #   snapshot.sh REPO COMMIT QDATA   make QDATA/snap/<commit ID>, print its path
 #   snapshot.sh --delete SNAPSHOT   remove one
