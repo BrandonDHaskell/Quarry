@@ -93,7 +93,7 @@ Its C++ client has no tests, and its rules allow no dependency except libcurl. S
 - [x] Take the task file and source from the intake folder. Put the diff, report and log in the export folder, where `quarry` writes and the maintainer can only read.
 - [x] Refuse to run on the Quarry repo itself.
 - [x] Write commands for the maintainer to install a tagged build, start a task, watch it, stop it and remove everything.
-- [ ] Confirm that stopping the service stops its containers.
+- [x] Confirm that stopping the service stops its containers.
 
 ## 5. Safety gate
 
@@ -172,3 +172,4 @@ If all three attempts fail, stop and review the logs with the maintainer before 
 - **Wording:** the maintainer asked that nothing be called harmless: in security work anything could be a risk. Scripts and documents now say what a command does and can reach.
   - **Fifth install, December 12, 2026 (tag `stage3-service-5`):** `probe-service.sh` passed with all the services' settings. `quarry-verify` passed with 0 failures inside the service: the account and network rows, the new kernel log and journal rows, the service rows (other homes absent, other users' processes hidden, exports readable by the maintainer), all 16 sandbox checks including a full disk, a `polyfetch` build from the snapshot and a killed run's cleanup. Through `quarry-task@`, the known-fix replay gave `verified_success` and the wrong-fix replay `failed`, and both runs' log, diff and report reached `/home/quarry-export/runs` as `quarry-review`, mode 0640. `systemd-analyze security` rates the services 7.5 ("exposed"), up from 7.1 after dropping `ProtectKernelTunables` and `ProtectKernelLogs`; what those covered is checked by `verify.sh` instead.
   - The first stop test was empty: a replay run lasts about 7 seconds, so it had ended before the containers were listed. A private stop-test task whose replay runs `sleep 100` in the sandbox repeats it.
+  - **Stop test, December 12, 2026:** with the stop-test replay running `sleep 100` in the sandbox, `task-service.sh containers` listed one running container; `systemctl stop` then ended the run, `after-run.sh` removed that container and ended the pause process, and the list was empty. Progress lines are printed when a call finishes, so the journal showed no line for the interrupted command.
