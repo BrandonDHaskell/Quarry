@@ -47,8 +47,12 @@ ProtectProc=invisible
 # ProtectKernelTunables breaks it too: crun writes ping_group_range in each
 # container's own network namespace, through /proc/sys. quarry isn't root,
 # so it can change only its own namespaces' settings anyway.
+# ProtectKernelLogs breaks it as well: it covers /proc/kmsg with another
+# mount, and the kernel refuses a new /proc in a user namespace while part of
+# /proc is covered (found with scripts/host/probe-service.sh). quarry still
+# can't read the kernel log: kernel.dmesg_restrict is 1, and quarry isn't in
+# adm or systemd-journal. verify.sh checks this (kernel_log_closed).
 ProtectKernelModules=yes
-ProtectKernelLogs=yes
 ProtectClock=yes
 RestrictRealtime=yes
 LockPersonality=yes

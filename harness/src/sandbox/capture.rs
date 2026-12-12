@@ -172,7 +172,7 @@ fn wait(
         if Instant::now() >= deadline {
             on_timeout();
             // The process may have exited on its own meanwhile; kill then
-            // fails harmlessly, and wait reaps it either way.
+            // returns an error, which is ignored; wait reaps it either way.
             let _ = child.kill();
             child.wait()?;
             return Ok((None, true));

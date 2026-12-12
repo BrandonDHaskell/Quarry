@@ -1,5 +1,5 @@
 //! `harness sandbox check`: tries each escape and limit from the Stage 2
-//! "Done when" table in real containers, with fixed, harmless commands.
+//! "Done when" table in real containers, with fixed commands written for these checks.
 //! The container tests and the maintainer's verification script both use it.
 
 use std::fmt;

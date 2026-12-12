@@ -12,7 +12,7 @@
 
 | Where | What |
 |---|---|
-| Maintainer's account, run by Claude | Automated tests using fixed, harmless commands |
+| Maintainer's account, run by Claude | Automated tests using fixed commands Claude wrote |
 | `quarry`, run by the maintainer | Final verification, including disk limits |
 
 Nothing Qwen writes runs in this stage.
@@ -144,7 +144,7 @@ Also:
 - **Crash:** after the harness is killed mid-run, the next start cleans up.
 - **Diff:** applied to a clean copy of the source, it gives the same files, apart from build output.
 - **Real build:** `polyfetch` builds offline in the sandbox as `quarry`.
-- **Escape:** a harmless test process running as a container's host user can't reach the internet or this machine's services.
+- **Escape:** a test process Claude wrote, running as a container's host user, can't reach the internet or this machine's services.
 - **Log:** it alone shows what the sandbox did.
 - **Checklist:** the maintainer has run the verification script as `quarry`. Every runbook check passes, except those that need the Stage 3 service, a proxy, the transfer account or baseline agents.
 
@@ -158,7 +158,7 @@ Also:
 ## Decisions and notes
 
 - **Plan approved** by the maintainer on December 11, 2026, including no internet access for `quarry` for now.
-- **Testing account:** the maintainer approved sandbox tests under their own account, limited to harmless commands Claude wrote.
+- **Testing account:** the maintainer approved sandbox tests under their own account, limited to fixed commands Claude wrote.
 - **Prototype, December 11, 2026**, under the maintainer's account:
   - The runbook's container restrictions work, apart from disk limits, which need `quarry`'s storage.
   - A timeout on `podman exec` leaves the command running. Killing and restarting the container took 0.06 seconds, stopped everything and kept the edits.

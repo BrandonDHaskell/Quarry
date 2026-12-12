@@ -1,7 +1,8 @@
 #!/bin/bash
 # Finds which service settings stop rootless Podman from starting a container
-# as quarry. Starts a harmless container (`true`, no network) under the
-# services' settings, then again with each setting left out in turn.
+# as quarry. Starts a container that runs only `true`, with no network and no
+# capabilities, from the sandbox image: under the services' settings, then
+# with each setting left out in turn.
 #
 #   sudo scripts/host/probe-service.sh QDATA [IMAGE]
 #
@@ -26,7 +27,6 @@ settings=(
   "PrivateTmp=yes"
   "ProtectProc=invisible"
   "ProtectKernelModules=yes"
-  "ProtectKernelLogs=yes"
   "ProtectClock=yes"
   "RestrictRealtime=yes"
   "LockPersonality=yes"

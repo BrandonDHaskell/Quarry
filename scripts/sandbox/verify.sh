@@ -6,7 +6,8 @@
 #
 # Runs the isolation runbook's checklist and every harness container check,
 # builds polyfetch from a read-only snapshot, and kills a run to test the
-# cleanup. Commands are fixed and harmless; nothing Qwen wrote runs. Saves a
+# cleanup. Every command is fixed, written for this check; nothing Qwen wrote
+# runs. Saves a
 # report in /home/quarry-export/reports, which the maintainer can read.
 # Exits with 1 if any check fails.
 set -uo pipefail
@@ -61,6 +62,9 @@ refused home_closed "/home/$operator is closed" ls "/home/$operator"
 refused ssh_keys_closed "SSH keys are closed" cat "/home/$operator/.ssh/id_ed25519"
 refused docker_closed "no Docker access" docker ps
 refused no_sudo "no sudo" sudo -n true
+# The services can't hide the kernel log (ProtectKernelLogs breaks Podman).
+refused kernel_log_closed "kernel log unreadable" dmesg
+refused journal_closed "system journal unreadable" journalctl --system -n 1 -q
 groups=$(id -Gn | tr ' ' '\n' | sort | tr '\n' ' ')
 if [ "$groups" = "quarry quarry-intake " ]; then row groups PASS "$groups"; else row groups FAIL "$groups"; fi
 refused intake_read_only "intake is read-only" touch /home/quarry-intake/x

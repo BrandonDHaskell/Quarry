@@ -314,7 +314,6 @@ ProtectProc=invisible
 
 # Kernel and privileges
 ProtectKernelModules=yes
-ProtectKernelLogs=yes
 ProtectClock=yes
 RestrictRealtime=yes
 LockPersonality=yes
@@ -327,7 +326,7 @@ WantedBy=multi-user.target
 
 Replace `QUARRY_UID` with `id -u quarry`, `QDATA` with its path, and `PROXY_HOST:PROXY_PORT` with your proxy; with no proxy, delete both proxy `Environment=` lines. `ExecStart` assumes the Rust harness is built in `/home/quarry/harness`; adjust to your checkout. The unit loads no credentials (Step 6).
 
-Five settings are deliberately absent, because each breaks rootless Podman:
+Six settings are deliberately absent, because each breaks rootless Podman:
 
 | Left out | Why |
 | --- | --- |
@@ -336,6 +335,7 @@ Five settings are deliberately absent, because each breaks rootless Podman:
 | `PrivateUsers=yes` | Podman creates its own user namespace; nesting under a private one hides the sub-UID ranges. |
 | Empty `CapabilityBoundingSet=` | Same reason as `NoNewPrivileges=`: setuid `newuidmap` needs `CAP_SETUID` and `CAP_SETGID` inside the unit's bounding set. Containers still run with `--cap-drop=ALL`. |
 | `ProtectKernelTunables=yes` | It makes `/proc/sys` read-only, and crun writes `ping_group_range` there for each container's own network namespace, so no container starts. `quarry` isn't root, so it can change only its own namespaces' settings. |
+| `ProtectKernelLogs=yes` | It covers `/proc/kmsg` with another mount, and the kernel refuses to mount a new `/proc` inside a user namespace while part of the existing one is covered, so crun can't start a container. Without it, `quarry` still can't read the kernel log, as long as `kernel.dmesg_restrict` is 1 and `quarry` isn't in `adm` or `systemd-journal`; the verification checklist checks this. |
 
 Add them back for any Quarry unit that does not start containers (scoring prep, downloads).
 
