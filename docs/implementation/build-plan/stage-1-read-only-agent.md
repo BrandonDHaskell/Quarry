@@ -2,7 +2,7 @@
 
 **Goal:** Qwen answers questions about code by reading and searching one folder. It can't change files or run commands.
 
-**Status:** In progress
+**Status:** Done (PR #5, merged December 11, 2026)
 
 **Needs:** Stage 0 finished, the model server running, and ripgrep installed by the maintainer (`sudo apt install ripgrep`).
 
