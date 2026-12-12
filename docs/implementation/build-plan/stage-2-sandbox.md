@@ -49,7 +49,7 @@ Work in this order.
 
 **1. Container**
 - [x] Start a rootless Podman container with the runbook's restrictions: no network, no capabilities, no new privileges, read-only image, and the limits above.
-- [ ] Mount the source read-only, with a separate writable layer on top. As `quarry`, refuse a source that isn't a read-only snapshot.
+- [x] Mount the source read-only, with a separate writable layer on top. As `quarry`, refuse a source that isn't a read-only snapshot.
 - [x] Mount protected test files read-only.
 - [x] Set every environment variable the command gets, including its home folder, language, time zone and number of build jobs. Never pass the host's.
 - [x] Make the user ID, source and writable layer settings, because Stage 4 needs different ones for each agent.
@@ -71,11 +71,11 @@ Work in this order.
 **4. Images and source**
 - [x] Write a container build file for `polyfetch`: compiler, CMake, Ninja, libcurl, Git and ripgrep, with the base image pinned. Ask before downloading anything.
 - [x] Write commands for copying the image to `quarry` as a file through the intake folder, and checking it's the same image.
-- [ ] Write commands for turning a Git commit into a read-only snapshot, without its history.
+- [x] Write commands for turning a Git commit into a read-only snapshot, without its history.
 
 **5. Verification**
 - [ ] Write automated tests for every attempt listed below. GitHub runs those that don't need containers; Claude runs the rest locally.
-- [ ] Write one verification script for the maintainer, covering the runbook's whole checklist. It saves its report in the export folder, where Claude can read it.
+- [x] Write one verification script for the maintainer, covering the runbook's whole checklist. It saves its report in the export folder, where Claude can read it.
 
 ## Design
 
@@ -174,6 +174,7 @@ Also:
 - **Git's working files for the diff** live in the slot, on disk, rather than in `/tmp`: committing the original copies every file, which for LibreOffice is far more than 1 GB. That disk use counts against the slot's quota.
 - **Full-disk check, December 11, 2026:** the first run as `quarry` wrote zeros into a 64 GB slot. `/scratch` compresses with zstd, so zeros took almost no space, never reached the limit, and the check ran until its time limit. It now writes 2 GiB of random data into `upper/disk-test`, a third slot limited to 1 GiB, and finishes in seconds.
 - **Intake repo, December 11, 2026:** `git init --shared=0640` cleared the set-group-ID bit, so `HEAD`, `config`, `objects` and `refs` kept the maintainer's group and `quarry` couldn't read them. `stage-intake.sh` now makes the repo fresh with a plain `git init` under umask 0027, and checks that every file has group `quarry-intake` and isn't group-writable. Because the repo belongs to the maintainer, Git refuses to serve it to `quarry` ("dubious ownership"). `git -c safe.directory=...` doesn't help, since Git drops those settings for the local `upload-pack` process, so `verify.sh` passes the setting through `--upload-pack` instead (tested as another user in a user namespace).
+- **Verification as `quarry`, December 12, 2026:** `verify.sh` passed with 0 failures. The runbook checklist, the 15 container checks (full-disk on the 1 GiB slot), a `polyfetch` build from a read-only snapshot and a real kill -9 crash test all passed. Deleting the snapshot afterwards with `snapshot.sh --delete` worked. The report says the default target is `graphical.target` with the display manager active; the runbook's Step 9 session hygiene is for Stage 3.
 - **Snapshots run in `quarry`'s user namespace, December 12, 2026:** after the files are given to the agent's sub-UID, `quarry` no longer owns the subvolume, and the kernel lets only the owner snapshot one ("Operation not permitted"). `snapshot.sh` runs its btrfs steps through `podman unshare`, where `quarry` has owner rights over its sub-UIDs. Deleting a read-only snapshot as a regular user also needs it made writable first, which `--delete` does.
 - **Full disk, confirmed December 12, 2026:** a full btrfs quota slot fails writes with "Disk quota exceeded" (`EDQUOT`), not the runbook's "No space left on device". The harness accepts either, and its probe write catches both.
 - **Slot locks** wait up to a second: in the test suite, a process another thread was starting held a copy of a slot's lock file for a moment and made a slot look busy.
