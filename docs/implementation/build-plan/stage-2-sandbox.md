@@ -2,7 +2,7 @@
 
 **Goal:** the harness can start, limit and remove a locked-down container. Qwen doesn't use it yet.
 
-**Status:** Not started
+**Status:** In progress
 
 **Needs:** Stage 1 finished. The maintainer makes the host changes below, which need root.
 
@@ -50,23 +50,23 @@ Work in this order.
 **1. Container**
 - [ ] Start a rootless Podman container with the runbook's restrictions: no network, no capabilities, no new privileges, read-only image, and the limits above.
 - [ ] Mount the source read-only, with a separate writable layer on top. As `quarry`, refuse a source that isn't a read-only snapshot.
-- [ ] Mount protected test files read-only.
-- [ ] Set every environment variable the command gets, including its home folder, language, time zone and number of build jobs. Never pass the host's.
-- [ ] Make the user ID, source and writable layer settings, because Stage 4 needs different ones for each agent.
-- [ ] Label each container, so leftovers can be found.
+- [x] Mount protected test files read-only.
+- [x] Set every environment variable the command gets, including its home folder, language, time zone and number of build jobs. Never pass the host's.
+- [x] Make the user ID, source and writable layer settings, because Stage 4 needs different ones for each agent.
+- [x] Label each container, so leftovers can be found.
 
 **2. Commands**
-- [ ] Run one command at a time, with no input, and capture its output up to the cap.
-- [ ] On timeout, kill and restart the container. This stops everything and keeps the edits, but empties `/tmp`.
-- [ ] After a normal finish, do the same if the command left anything running.
+- [x] Run one command at a time, with no input, and capture its output up to the cap.
+- [x] On timeout, kill and restart the container. This stops everything and keeps the edits, but empties `/tmp`.
+- [x] After a normal finish, do the same if the command left anything running.
 - [ ] Report memory kills, timeouts and full disks as ordinary results.
 
 **3. Finishing**
-- [ ] Save the changes as a diff from a fresh container that sees the original and the changes. Support added, removed, renamed and binary files, links and permissions.
-- [ ] Leave out build output, and cap the diff's size.
-- [ ] Remove the container and writable layer, even after an error.
-- [ ] At startup, remove this harness's leftover containers and layers, but not those of a run still in progress.
-- [ ] Log each start, command, result, limit reached and removal in the Stage 1 event log.
+- [x] Save the changes as a diff from a fresh container that sees the original and the changes. Support added, removed, renamed and binary files, links and permissions.
+- [x] Leave out build output, and cap the diff's size.
+- [x] Remove the container and writable layer, even after an error.
+- [x] At startup, remove this harness's leftover containers and layers, but not those of a run still in progress.
+- [x] Log each start, command, result, limit reached and removal in the Stage 1 event log.
 
 **4. Images and source**
 - [ ] Write a container build file for `polyfetch`: compiler, CMake, Ninja, libcurl, Git and ripgrep, with the base image pinned. Ask before downloading anything.
@@ -76,6 +76,35 @@ Work in this order.
 **5. Verification**
 - [ ] Write automated tests for every attempt listed below. GitHub runs those that don't need containers; Claude runs the rest locally.
 - [ ] Write one verification script for the maintainer, covering the runbook's whole checklist. It saves its report in the export folder, where Claude can read it.
+
+## Design
+
+**Modules** (`harness/src/sandbox/`): `mod.rs` (settings, slot lock, start, commands, diff, removal), `podman.rs` (calls to Podman), `capture.rs` (output and time limits), `check.rs` (the container checks), `cli.rs` (`harness sandbox run` and `check`).
+
+**Container.** Every flag is built in code and passed as its own argument, never through a shell. The long-running container runs `sleep infinity` under Podman's init, and each command runs in it with `podman exec`. Flags: `--network=none`, `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--read-only` with `--read-only-tmpfs=false` (so the only writable places are ours), `--user=10001:10001 --passwd=false`, `--hostname=sandbox --no-hosts`, `--log-driver=none`, the limits, and `--unsetenv-all` followed by each variable we set. `/tmp` and the home folder are tmpfs mounts of 1 GB each, counted as memory. An empty file is mounted over `/etc/resolv.conf`, which Podman would otherwise copy from the host.
+
+**Paths in mount options** must be absolute and free of `:` and `,`, which would let a path add mount options. A protected path must be relative, without `..`, and must not pass through a symbolic link, which could mount a host folder.
+
+**Podman's own environment** is cut down to the variables it needs (`HOME`, `PATH`, `XDG_RUNTIME_DIR` and a few more). None of them reach a container.
+
+**Source.** The source must belong to the agent's sub-UID; otherwise the agent can't change files through the overlay. With `require_snapshot` (the default; `--plain-source` turns it off for tests), the source must also be a read-only btrfs snapshot, checked with `btrfs property get`.
+
+**Slots.** A slot is a folder holding a lock file, the writable layer (`upper`, `work`) and the diff's working folders (`work-diff`, `git`). The run holds an exclusive lock on the slot's file for its whole life, so a second run on the same slot is refused. Each container is labeled with its slot. At start, the harness removes this slot's containers and empties its layers, then removes every labeled container whose slot nobody has locked, which means its run ended without cleaning up. A run still in progress holds its lock and is left alone. Locking waits up to a second, because a process another thread is starting can hold a copy of the lock briefly.
+
+**Commands.** Output and errors share one pipe, which is read to the end: the first and last 32 KB are kept, and the rest is counted and discarded. Then:
+
+- **Timeout:** the container is restarted with `podman restart --time=0`, which stops every process in it, keeps the writable layer and empties `/tmp`.
+- **Left running:** if `podman top` still lists more than the init and `sleep` (checked twice, 200 ms apart), the container is restarted the same way.
+- **Memory kill:** the container's cgroup `memory.events` `oom_kill` count went up. A kill can also stop the whole container when it hits the init; then Podman's `OOMKilled` flag says so, and the container is started again.
+- **Full disk:** the command failed and either printed "No space left on device" or a 64 KB probe write to `/w` fails.
+
+**Diff.** The container is stopped, and a fresh one mounts the original at `/a` (read-only), the original plus the writable layer at `/b`, and a scratch folder on the slot's disk at `/g`. Git, with its repository in `/g` and no system or user settings, commits `/a`, adds `/b` with `-f` (so a `.gitignore` can't hide files) and the exclusions, and prints `git diff --cached --binary -M`. This covers added, removed, renamed and binary files, links and modes, and the harness never reads the agent's files itself. A diff larger than 16 MB isn't kept.
+
+**Events**, in the Stage 1 log: `sandbox_start` (settings, image ID, limits, environment, harness version, leftovers removed), `command`, `command_result` (exit code, time, flags, kept output), `limit_reached` (`time`, `memory`, `disk` or `background_processes`), `sandbox_restart` (with the reason), `diff` and `sandbox_remove`.
+
+**Image.** `images/polyfetch/Containerfile` starts from `debian:trixie` pinned by digest and adds g++, CMake, Ninja, libcurl, Git and ripgrep. It records the installed package versions in `/usr/share/quarry/packages.txt`.
+
+**Tests.** Unit tests cover the arguments, limits, paths, locking and output capture, and run on GitHub. The container checks run with `QUARRY_SANDBOX_TESTS=1` (image from `QUARRY_SANDBOX_IMAGE`), and through `harness sandbox check`. The full-disk check needs a quota slot, so it runs only as `quarry` with `--disk-slot`.
 
 ## Host setup
 

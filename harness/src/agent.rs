@@ -16,7 +16,7 @@ use crate::tools::{self, Call, SearchMode, Tools};
 /// The instructions to Qwen. They live in a file so they can be read and
 /// changed as text; the log records the full text of each run's copy.
 pub const INSTRUCTIONS: &str = include_str!("../prompts/agent.md");
-const HARNESS_COMMIT: &str = env!("QUARRY_HARNESS_COMMIT");
+pub const HARNESS_COMMIT: &str = env!("QUARRY_HARNESS_COMMIT");
 
 const NO_TOOL_REMINDER: &str = "No tool call. Call a tool or `finish`.";
 /// Replies in a row with no tool call before the run stops as `gave_up`.

@@ -4,6 +4,7 @@ mod agent;
 mod chat;
 mod events;
 mod inference;
+mod sandbox;
 mod screen;
 #[cfg(test)]
 mod test_support;
@@ -14,6 +15,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage: harness chat [options]
        harness agent --root DIR [options] \"QUESTION\"
+       harness sandbox run|check [options]
 
 chat options:
   --url URL         model server (default: $QUARRY_BASE_URL or http://127.0.0.1:8000/v1)
@@ -52,8 +54,17 @@ fn main() -> ExitCode {
             }
             Err(e) => Err(e),
         },
+        Some("sandbox") => match sandbox::cli::parse(args) {
+            Ok(sandbox::cli::Options::Run(options)) => return sandbox::cli::run(options),
+            Ok(sandbox::cli::Options::Check(options)) => return sandbox::cli::check(options),
+            Ok(sandbox::cli::Options::Help) => {
+                println!("{}", sandbox::cli::USAGE);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
         Some("-h" | "--help") => {
-            println!("{USAGE}");
+            println!("{USAGE}\n\n{}", sandbox::cli::USAGE);
             Ok(())
         }
         _ => Err(USAGE.to_owned()),

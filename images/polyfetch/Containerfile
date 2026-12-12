@@ -1,0 +1,14 @@
+# Toolchain for polyfetch's C++ client, used by the Quarry sandbox.
+# The base is pinned by digest. Package versions follow Debian trixie at build
+# time; the build records them in /usr/share/quarry/packages.txt.
+FROM docker.io/library/debian:trixie@sha256:d5ce19d4736f0ebbacd686d1040271a5aeb0cc920f5990c1bfae1717627f0674
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      g++ cmake ninja-build libcurl4-openssl-dev git ripgrep ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /usr/share/quarry \
+ && dpkg-query -W -f '${Package} ${Version}\n' > /usr/share/quarry/packages.txt
+
+LABEL org.opencontainers.image.title="quarry-polyfetch" \
+      org.opencontainers.image.description="Toolchain for polyfetch's C++ client in the Quarry sandbox"
