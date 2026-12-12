@@ -9,9 +9,11 @@
 #
 # QDATA is quarry's folder on the btrfs filesystem. apply turns on simple
 # quotas for the whole filesystem, which only accounts data written from then
-# on, and creates QDATA/upper/0 and 1 plus QDATA/snap and QDATA/build. undo
-# deletes the slots and their contents but leaves quotas on; turn them off
-# with "btrfs quota disable MOUNTPOINT" if nothing else uses them.
+# on, and creates QDATA/upper/0 and 1 plus QDATA/snap and QDATA/build. It also
+# creates QDATA/upper/disk-test, limited to 1G, where the full-disk check
+# fills a slot in seconds. undo deletes the slots and their contents but
+# leaves quotas on; turn them off with "btrfs quota disable MOUNTPOINT" if
+# nothing else uses them.
 set -euo pipefail
 
 action=${1:?usage: quota-slots.sh check|apply|undo QDATA [SIZE]}
@@ -21,6 +23,9 @@ size=${3:-64G}
 [ "$(stat -c %U "$qdata")" = quarry ] || { echo "$qdata must belong to quarry" >&2; exit 1; }
 mountpoint=$(findmnt -no TARGET --target "$qdata")
 
+slots=("$qdata/upper/0" "$qdata/upper/1" "$qdata/upper/disk-test")
+slot_size() { if [ "$(basename "$1")" = disk-test ]; then echo 1G; else echo "$size"; fi; }
+
 subvolume_id() {
   btrfs subvolume show "$1" 2>/dev/null | awk '/Subvolume ID:/ {print $3}'
 }
@@ -29,7 +34,7 @@ check() {
   local fails=0 slot id limit
   if btrfs qgroup show "$mountpoint" >/dev/null 2>&1; then echo "PASS quotas are on for $mountpoint"
   else echo "FAIL quotas are off for $mountpoint"; fails=1; fi
-  for slot in "$qdata/upper/0" "$qdata/upper/1"; do
+  for slot in "${slots[@]}"; do
     id=$(subvolume_id "$slot")
     if [ -z "$id" ]; then echo "FAIL $slot is not a subvolume"; fails=1; continue; fi
     limit=$(btrfs qgroup show -re --raw "$mountpoint" 2>/dev/null | awk -v q="0/$id" '$1 == q {print $4}')
@@ -50,16 +55,16 @@ case $action in
   apply)
     btrfs qgroup show "$mountpoint" >/dev/null 2>&1 || btrfs quota enable --simple "$mountpoint"
     install -d -o quarry -g quarry -m 700 "$qdata/upper" "$qdata/snap" "$qdata/build"
-    for slot in "$qdata/upper/0" "$qdata/upper/1"; do
+    for slot in "${slots[@]}"; do
       [ -n "$(subvolume_id "$slot")" ] || btrfs subvolume create "$slot"
       chown quarry:quarry "$slot"
       chmod 700 "$slot"
-      btrfs qgroup limit "$size" "$slot"
+      btrfs qgroup limit "$(slot_size "$slot")" "$slot"
     done
     check
     ;;
   undo)
-    for slot in "$qdata/upper/0" "$qdata/upper/1"; do
+    for slot in "${slots[@]}"; do
       if [ -n "$(subvolume_id "$slot")" ]; then btrfs subvolume delete "$slot"; fi
     done
     rmdir "$qdata/upper" 2>/dev/null || true

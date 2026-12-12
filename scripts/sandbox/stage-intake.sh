@@ -6,8 +6,8 @@
 #   scripts/sandbox/stage-intake.sh POLYFETCH_REPO
 #
 # Copies the harness, the sandbox scripts and the image (with its ID) to
-# /home/quarry-intake/stage2, and pushes POLYFETCH_REPO's HEAD to the intake
-# repo /home/quarry-intake/polyfetch.git, creating it if needed.
+# /home/quarry-intake/stage2, and pushes POLYFETCH_REPO's HEAD to a new intake
+# repo, /home/quarry-intake/polyfetch.git, replacing the old one.
 set -euo pipefail
 
 polyfetch=${1:?usage: stage-intake.sh POLYFETCH_REPO}
@@ -34,10 +34,22 @@ chmod 0640 "$dest/$name.tar"
 podman image inspect --format '{{.Id}}' "$image" > "$dest/$name.id"
 chmod 0640 "$dest/$name.id"
 
-if [ ! -d "$intake/polyfetch.git" ]; then
-  git init --quiet --bare --shared=0640 "$intake/polyfetch.git"
+# Made fresh each time. New folders inherit the intake folder's set-group-ID
+# bit, so everything gets group quarry-intake, and the umask keeps it
+# read-only for the group. (git init --shared would clear that bit.)
+repo=$intake/polyfetch.git
+rm -rf "$repo"
+(
+  umask 0027
+  git init --quiet --bare "$repo"
+  git -C "$polyfetch" push --quiet "$repo" +HEAD:refs/heads/main
+)
+wrong=$(find "$repo" \( ! -group quarry-intake -o -perm /g+w,o+rwx \) -printf '%M %g %p\n')
+if [ -n "$wrong" ]; then
+  echo "quarry can't read these, or could change them:" >&2
+  echo "$wrong" >&2
+  exit 1
 fi
-git -C "$polyfetch" push --quiet "$intake/polyfetch.git" +HEAD:refs/heads/main
 
 ls -l "$dest"
-echo "polyfetch main: $(git --git-dir="$intake/polyfetch.git" rev-parse main)"
+echo "polyfetch main: $(git --git-dir="$repo" rev-parse main)"

@@ -112,7 +112,7 @@ Claude prepares exact commands, with a check and an undo for each. The maintaine
 
 - [ ] **Accounts (runbook Steps 1 and 2):** confirm `quarry` has no extra access, and the maintainer's home folder is closed to it.
 - [ ] **Folders (Steps 3 and 4):** confirm the one-way intake and export folders. Quarry itself has no intake repo.
-- [ ] **Disk (Step 5):** set the btrfs options, size limits and two writable-layer slots.
+- [ ] **Disk (Step 5):** set the btrfs options, size limits, two writable-layer slots and a 1 GiB slot for the full-disk check.
 - [ ] **Resource limits (Step 5):** confirm they work for `quarry`'s containers.
 - [ ] **Secrets (Step 6):** confirm no keys are stored for the harness.
 - [ ] **Service (Step 7):** draft it. Stage 3 finishes it, once there's an agent to run.
@@ -172,6 +172,8 @@ Also:
 - **Memory kills, December 11, 2026:** the kernel sometimes kills the container's init instead of the command, which stops the container. The harness then reads Podman's `OOMKilled` flag and starts the container again; the edits survive because the layer is on disk.
 - **Diff limits:** Git doesn't record empty folders, so a folder whose only contents are excluded build output disappears. A folder named `.git` inside the source, and its contents, aren't saved; a nested repository is saved as a submodule entry, without its files. `.gitignore` files in the source are ignored, so nothing an agent writes can hide from the diff.
 - **Git's working files for the diff** live in the slot, on disk, rather than in `/tmp`: committing the original copies every file, which for LibreOffice is far more than 1 GB. That disk use counts against the slot's quota.
+- **Full-disk check, December 11, 2026:** the first run as `quarry` wrote zeros into a 64 GB slot. `/scratch` compresses with zstd, so zeros took almost no space, never reached the limit, and the check ran until its time limit. It now writes 2 GiB of random data into `upper/disk-test`, a third slot limited to 1 GiB, and finishes in seconds.
+- **Intake repo, December 11, 2026:** `git init --shared=0640` cleared the set-group-ID bit, so `HEAD`, `config`, `objects` and `refs` kept the maintainer's group and `quarry` couldn't read them. `stage-intake.sh` now makes the repo fresh with a plain `git init` under umask 0027, and checks that every file has group `quarry-intake` and isn't group-writable. Because the repo belongs to the maintainer, `quarry`'s clone and fetch pass `safe.directory` for it.
 - **Full disk:** a btrfs quota limit probably fails writes with "Disk quota exceeded" (`EDQUOT`), not the runbook's "No space left on device". The harness accepts either, and its probe write catches both. The verification run as `quarry` will confirm which.
 - **Slot locks** wait up to a second: in the test suite, a process another thread was starting held a copy of a slot's lock file for a moment and made a slot look busy.
 - **Snapshots** check out the commit through a temporary Git index, not `git archive`, which leaves out files marked `export-ignore`. Submodules aren't included.

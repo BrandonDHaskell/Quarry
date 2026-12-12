@@ -18,7 +18,8 @@ image=localhost/quarry-polyfetch:1
 operator=$(stat -c %U /home/quarry-intake)
 mirror=$HOME/mirrors/polyfetch.git
 slot0=$qdata/upper/0
-slot1=$qdata/upper/1
+disk_test=$qdata/upper/disk-test
+intake_repo=/home/quarry-intake/polyfetch.git
 
 reports=/home/quarry-export/reports
 mkdir -p "$reports"
@@ -85,11 +86,12 @@ esac
 say ""
 
 # Source snapshot
+# The intake repo belongs to the maintainer, so Git needs to be told it's safe.
 if [ -d "$mirror" ]; then
-  git -C "$mirror" fetch --quiet --prune
+  git -c "safe.directory=$intake_repo" -C "$mirror" fetch --quiet --prune
 else
   mkdir -p "$(dirname "$mirror")"
-  git clone --quiet --mirror file:///home/quarry-intake/polyfetch.git "$mirror"
+  git -c "safe.directory=$intake_repo" clone --quiet --mirror "file://$intake_repo" "$mirror"
 fi
 if snap=$("$here/snapshot.sh" "$mirror" main "$qdata" 2>&1); then
   row snapshot PASS "$snap is read-only"
@@ -100,11 +102,11 @@ else
 fi
 say ""
 
-# Harness container checks, including the full-disk check on a quota slot
+# Harness container checks, including the full-disk check on the 1G slot.
+# Each line appears as its check ends; the whole run takes about a minute.
 say "harness sandbox check:"
 checks=$(mktemp)
-"$harness" sandbox check --image "$image" --disk-slot "$slot1" >"$checks" 2>&1
-tee -a "$report" <"$checks"
+"$harness" sandbox check --image "$image" --disk-slot "$disk_test" 2>&1 | tee "$checks" >>"$report"
 if grep -q '^[a-z_]*: FAIL' "$checks" || ! grep -q '^unsafe_settings_refused: PASS' "$checks"; then
   fails=$((fails + 1))
 fi

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use super::{Config, Kind, Limits, Podman, Sandbox};
+use super::{Config, Kind, Limits, NO_SPACE, Podman, Sandbox};
 use crate::events::{self, EventLog};
 
 /// Where and with what a check runs.
@@ -421,19 +421,27 @@ fn disk_full(env: &Env, fx: &mut Fixture) -> Result<Status, String> {
     };
     let slot = slot.clone();
     let mut sandbox = fx.start(env, |c| c.slot = slot)?;
+    // Random data, because zeros compress to almost nothing on a compressed
+    // filesystem and never reach the limit. 2 GiB fills the 1 GiB test slot.
     let outcome = sandbox.run(
-        &sh("fallocate -l 70G /w/big || head -c 70G /dev/zero > /w/big"),
-        Kind::Build,
+        &sh("head -c 2G /dev/urandom > /w/big"),
+        Kind::Command,
         &mut fx.log,
     )?;
     sandbox.remove(&mut fx.log)?;
     ensure(outcome.disk_full, || {
-        format!("not reported as a full disk: {outcome:?}")
+        format!("not reported as a full disk (is --disk-slot limited to 1 GiB?): {outcome:?}")
     })?;
     ensure(!outcome.memory_killed, || {
         "it was killed for memory".to_owned()
     })?;
-    pass("a clean 'no space' error, reported as a full disk")
+    let error = NO_SPACE
+        .iter()
+        .find(|m| outcome.output.contains(*m))
+        .map_or("no message; the probe write failed".to_owned(), |m| {
+            format!("\"{m}\"")
+        });
+    pass(&format!("a clean error ({error}), reported as a full disk"))
 }
 
 fn endless_output(env: &Env, fx: &mut Fixture) -> Result<Status, String> {
