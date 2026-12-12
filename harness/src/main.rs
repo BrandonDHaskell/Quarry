@@ -14,7 +14,7 @@ options:
   --hide-reasoning  do not print the model's reasoning";
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
+    let mut args =   std::env::args( ).skip(1);
     let result = match args.next().as_deref() {
         Some("chat") => chat::Options::parse(args).and_then(|options| match options {
             Some(options) => chat::run(&options).map_err(|e| e.to_string()),
