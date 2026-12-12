@@ -34,12 +34,12 @@ It needs no host changes.
 **Review and merge**
 - [x] Review the chat code and model server script for bugs, and fix what matters. Nobody has reviewed them yet.
 - [x] With approval, push `feat/harness-core` and open the PR.
-- [ ] Maintainer: review and merge with a merge commit, as for PR #1.
+- [x] Maintainer: review and merge with a merge commit, as for PR #1.
 
 **After the first checks have run**
-- [ ] Maintainer: protect `main` on GitHub. Require a PR and passing checks, and block force pushes and deletion. Don't require an approving review.
+- [x] Maintainer: protect `main` on GitHub. Require a PR and passing checks, and block force pushes and deletion. Don't require an approving review.
 - [ ] Maintainer: turn on Dependabot alerts.
-- [ ] Update local `main`.
+- [x] Update local `main`.
 - [ ] With approval, delete the merged branches, locally and on GitHub.
 
 ## Done when
@@ -47,7 +47,7 @@ It needs no host changes.
 - The checks pass on the PR without a model server.
 - The PR and its commits contain no private details.
 - The maintainer has merged the PR, and local `main` matches GitHub.
-- A test PR with a deliberate formatting error fails its checks and can't be merged. It's then closed.
+- A test PR with a deliberate formatting error fails its checks and GitHub blocks the normal merge (only the admin bypass could override it). It's then closed.
 - Chat still works with the merged version.
 
 ## Not in this stage
@@ -65,3 +65,7 @@ Tools for Qwen, containers, host changes, and the Docker fix.
 - **Private names:** the list is `site/private-names.txt`, and `site/check-private.sh` scans the diff against `origin/main`, commit messages, author addresses, tracked files and file names. Run it before every push.
 - **Review, December 11, 2026:** fixed three things, with tests where there is logic: a chunk with both `reasoning` and `reasoning_content` failed to parse, empty piped input sent a blank prompt, and reasoning cut off with no answer left its line unterminated. The missing read timeout and Ctrl-C losing the conversation are deferred to Stage 1 and recorded there. `serve-qwen.sh` had no bugs.
 - **First CI run, PR #2:** both jobs passed without a model server. The Rust job installed 1.100.1 from `rust-toolchain.toml` and ran 11 tests. ShellCheck 0.9.0 checked `serve-qwen.sh`.
+- **Merge, December 12, 2026:** PR #2 merged with a merge commit at `4b4f168`, and local `main` matches it.
+- **Protection is a ruleset, not classic branch protection.** The ruleset `main` covers the default branch: a PR is required with no approving reviews, the `rust` and `scripts-and-docs` checks from GitHub Actions must pass, and force pushes and deletion are blocked.
+- **Admin bypass, kept on purpose:** the maintainer is the only person on the repo and chose to let admins bypass the ruleset on PRs. It doesn't allow direct pushes to `main`. Reviews aren't the reason to need it, since none are required; it allows deliberately merging past failing checks. The "Done when" check above was reworded to match.
+- **Test PR #3:** `rust` failed on the deliberate formatting error, `scripts-and-docs` passed, and GitHub reported the PR as blocked. It was closed and its branch deleted.
