@@ -2,7 +2,7 @@
 
 **Goal:** Qwen answers questions about code by reading and searching one folder. It can't change files or run commands.
 
-**Status:** Not started
+**Status:** In progress
 
 **Needs:** Stage 0 finished, the model server running, and ripgrep installed by the maintainer (`sudo apt install ripgrep`).
 
@@ -69,6 +69,21 @@ All are settings, and each run records the ones it used.
 - [ ] Use the design's event names. Give each event a format version, run ID, step, both timestamps and token counts.
 - [ ] Save each event as it happens, so an interrupted run leaves a usable log.
 
+**Model server start-up** (found in Stage 0)
+- [ ] `serve-qwen.sh start` removes a stopped `quarry-vllm` container, and refuses if one is running.
+- [ ] `serve-qwen.sh start` waits until the server answers, or reports that it stopped.
+- [ ] When the server can't be reached, the harness says it may still be loading.
+
+## Design
+
+- **Modules:** `inference.rs` (requests, streaming, tool-call assembly, retries), `tools.rs` (folder rules, `view_file`, `search`), `agent.rs` (loop, limits, stop reasons), `events.rs` (the log). The instructions to Qwen are `harness/prompts/agent.md`, built into the program; the log records their full text.
+- **Fake server:** a test-only thread on `127.0.0.1` that plays back scripted streamed replies, or goes silent, or closes the connection. No new dependency.
+- **Time limits:** each request may take at most the run's remaining time (`ureq`'s per-request `timeout_global`). A silent server is caught by `timeout_per_read`, 120 seconds by default, long enough for a long prompt to be read.
+- **Retries:** only failures before any reply data arrives are retried, with the same request, after 1 and then 2 seconds. Each retry is an event.
+- **Context check:** the model's context size comes from `max_model_len` in `/v1/models`. The next request's size is estimated from the last reported prompt and reply tokens, plus about one token per three bytes of new messages. If it might not fit, the run stops as `budget_exhausted` with subtype `context`.
+- **Log location:** `$XDG_STATE_HOME/quarry/runs/`, or `~/.local/state/quarry/runs/`. Folders are created with mode `0700` and each file with `0600`, never overwriting. The run ID is the UTC start time plus the process ID.
+- **Interrupts:** no signal handling, which would need a new dependency. Each event is written and flushed as it happens, so a log with no `stop` event is an interrupted run.
+
 ## Safety details
 
 - **Folder choice:** refuse `/` or the home folder. Don't choose a folder containing passwords or keys, because file contents go into the log.
@@ -88,7 +103,7 @@ All are settings, and each run records the ones it used.
 - **Log:** it alone shows each request, tool call, result and stop reason.
 - **Nothing changed:** `git status` in `polyfetch` is the same before and after.
 
-The questions and expected answers are written, and approved by the maintainer, before Qwen sees them. They're kept outside `polyfetch`.
+The questions and expected answers are written, and approved by the maintainer, before Qwen sees them. They're kept outside `polyfetch`, in [stage-1-questions.md](stage-1-questions.md); Qwen never sees the Quarry repo.
 
 ## Not in this stage
 
@@ -102,4 +117,4 @@ The questions and expected answers are written, and approved by the maintainer, 
 - **Qwen's tool calls, tested December 11, 2026:** streaming works, as do several calls in one reply and sending results back. When a reply is cut off partway through a call, the server drops the call silently, so it looks like an empty reply.
 - **Sampling:** the model's own default temperature is 1.0, so answers vary between runs. That's why each question is asked twice.
 - **Ripgrep:** use the installed program, not a Rust library, because Stage 3 will run the same program inside the sandbox.
-- **From the Stage 0 review:** the missing read timeout is the "server goes silent" work item above. Separately, Ctrl-C during a reply ends `harness chat` and loses the conversation, because only the line editor handles it. An agent run must instead stop cleanly and save its event log, so give the agent loop its own interrupt handling.
+- **From the Stage 0 review:** the missing read timeout is the "server goes silent" work item above. Separately, Ctrl-C during a reply ends `harness chat` and loses the conversation, because only the line editor handles it. An agent run must instead stop cleanly and save its event log, so give the agent loop its own interrupt handling. *Decided:* no signal handling yet (see Design); a log with no `stop` event marks an interrupted run.
