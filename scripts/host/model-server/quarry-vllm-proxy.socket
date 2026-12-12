@@ -1,0 +1,6 @@
+# Where clients reach the model server: loopback only.
+[Unit]
+Description=Quarry model server on 127.0.0.1:8000
+
+[Socket]
+ListenStream=127.0.0.1:8000
