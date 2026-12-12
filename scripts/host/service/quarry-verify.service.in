@@ -1,0 +1,63 @@
+# Runs the runbook's verification checklist as quarry, inside the same
+# locked-down service settings a task gets: the sandbox checks, a full disk,
+# a polyfetch build and a crash test. The report goes to
+# /home/quarry-export/reports. Installed by scripts/host/task-service.sh.
+[Unit]
+Description=Quarry verification checklist
+After=network-online.target user@@QUARRY_UID@.service quarry-egress.service
+Requires=quarry-egress.service user@@QUARRY_UID@.service
+
+[Service]
+Type=exec
+User=quarry
+Group=quarry
+Slice=quarry.slice
+WorkingDirectory=/home/quarry
+Environment=HOME=/home/quarry
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=QDATA=@QDATA@
+Environment=XDG_RUNTIME_DIR=/run/user/@QUARRY_UID@
+# So rootless Podman places containers under quarry's user manager.
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@QUARRY_UID@/bus
+ExecStart=/home/quarry-intake/release/verify.sh @QDATA@
+# Containers belong to quarry's user manager, not this service, so stopping
+# the service leaves them: this removes every container whose run ended, and
+# ends Podman's pause process, which would otherwise carry this run's mount
+# namespace into the next.
+ExecStartPre=/home/quarry-intake/release/podman-fresh.sh
+ExecStopPost=/home/quarry-intake/release/after-run.sh
+TimeoutStopSec=90
+
+# Filesystem: other homes are hidden, the OS is read-only, and quarry may
+# write only its home, the export folder, its runtime folder and QDATA.
+ProtectHome=tmpfs
+# ProtectHome=tmpfs also empties /run/user, so quarry's runtime folder, which
+# rootless Podman needs, is bound back in like its home.
+BindPaths=/home/quarry /run/user/@QUARRY_UID@
+BindReadOnlyPaths=/home/quarry-intake
+BindPaths=/home/quarry-export
+ProtectSystem=strict
+ReadWritePaths=/home/quarry /home/quarry-export @QDATA@
+PrivateTmp=yes
+ProtectProc=invisible
+
+# Kernel and privileges. NoNewPrivileges, ProtectControlGroups, PrivateUsers
+# and an empty CapabilityBoundingSet are left out because each breaks
+# rootless Podman (runbook Step 7); containers drop every capability.
+# ProtectKernelTunables breaks it too: crun writes ping_group_range in each
+# container's own network namespace, through /proc/sys. quarry isn't root,
+# so it can change only its own namespaces' settings anyway.
+# ProtectKernelLogs breaks it as well: it covers /proc/kmsg with another
+# mount, and the kernel refuses a new /proc in a user namespace while part of
+# /proc is covered (found with scripts/host/probe-service.sh). quarry still
+# can't read the kernel log: kernel.dmesg_restrict is 1, and quarry isn't in
+# adm or systemd-journal. verify.sh checks this (kernel_log_closed).
+ProtectKernelModules=yes
+ProtectClock=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# New export files and folders must be readable by quarry-review; quarry
+# can't chmod a folder there without losing its set-group-ID bit.
+UMask=0027
+
+# No credentials: the trial host stores no keys (runbook Step 6).

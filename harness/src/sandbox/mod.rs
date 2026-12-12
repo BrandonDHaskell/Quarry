@@ -1022,6 +1022,16 @@ fn remove_slot_containers(podman: &Podman, slot: &Path) -> Result<usize, String>
 
 /// Removes containers and layers left by runs that ended without cleaning
 /// up: those whose slot isn't locked. Returns how many containers.
+/// Removes the containers of every run that has ended: those whose slot
+/// isn't locked. A run in progress holds its slot's lock and is left alone.
+///
+/// # Errors
+///
+/// Fails if Podman fails.
+pub fn clean(podman: &Podman) -> Result<usize, String> {
+    sweep(podman, Path::new(""))
+}
+
 fn sweep(podman: &Podman, own: &Path) -> Result<usize, String> {
     let filter = format!("label={LABEL}=1");
     let format = format!("{{{{index .Labels \"{SLOT_LABEL}\"}}}}");

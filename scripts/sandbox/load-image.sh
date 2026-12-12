@@ -1,17 +1,17 @@
 #!/bin/bash
 # Loads a sandbox image that the maintainer saved in the intake folder, and
-# checks that it is the same image. Run as quarry, in a full session
-# (sudo machinectl shell quarry@).
+# checks that it is the same image. Run as quarry; run-task.sh calls it when
+# quarry lacks the image.
 #
 #   load-image.sh [NAME]    default NAME: quarry-polyfetch-1
 #
-# stage-intake.sh writes NAME.tar and NAME.id next to this script.
+# stage-release.sh writes images/NAME.tar and images/NAME.id beside it.
 set -euo pipefail
 
 name=${1:-quarry-polyfetch-1}
 dir=$(dirname "$(readlink -f "$0")")
-archive=$dir/$name.tar
-want=$(cat "$dir/$name.id")
+archive=$dir/images/$name.tar
+want=$(cat "$dir/images/$name.id")
 
 loaded=$(podman load --quiet --input "$archive")
 echo "$loaded"

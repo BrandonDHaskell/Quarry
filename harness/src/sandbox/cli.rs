@@ -1,4 +1,4 @@
-//! `harness sandbox run` and `harness sandbox check`.
+//! `harness sandbox run`, `check` and `clean`.
 
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -26,7 +26,10 @@ sandbox options:
     --minutes N       time limit for this command
     --diff FILE       where to save the diff (default: next to the log)
   harness sandbox check --image IMAGE [--disk-slot DIR] [--only NAME]
-    runs every container check and prints PASS, FAIL or SKIP for each";
+    runs every container check and prints PASS, FAIL or SKIP for each
+  harness sandbox clean
+    removes the containers of every run that has ended, such as one whose
+    service was stopped, and empties their slots";
 
 pub struct RunOptions {
     config: Config,
@@ -45,6 +48,7 @@ pub struct CheckOptions {
 pub enum Options {
     Run(Box<RunOptions>),
     Check(CheckOptions),
+    Clean,
     Help,
 }
 
@@ -71,6 +75,10 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> 
     match args.next().as_deref() {
         Some("run") => parse_run(args).map(|r| Options::Run(Box::new(r))),
         Some("check") => parse_check(args).map(Options::Check),
+        Some("clean") => match args.next() {
+            None => Ok(Options::Clean),
+            Some(extra) => Err(format!("clean takes no options, not {extra:?}")),
+        },
         Some("-h" | "--help") => Ok(Options::Help),
         _ => Err(USAGE.to_owned()),
     }
@@ -268,6 +276,19 @@ pub fn check(options: CheckOptions) -> ExitCode {
     } else {
         println!("{failed} failed");
         ExitCode::FAILURE
+    }
+}
+
+pub fn clean() -> ExitCode {
+    match Podman::find().and_then(|podman| super::clean(&podman)) {
+        Ok(removed) => {
+            eprintln!("removed {removed} container(s) of ended runs");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

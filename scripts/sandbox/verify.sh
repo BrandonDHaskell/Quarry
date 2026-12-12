@@ -1,12 +1,13 @@
 #!/bin/bash
-# Stage 2 verification. Run as quarry, in a full session
-# (sudo machinectl shell quarry@), after load-image.sh:
+# The runbook's verification checklist, run as quarry: by
+# quarry-verify.service, or in a full session (sudo machinectl shell quarry@):
 #
-#   /home/quarry-intake/stage2/verify.sh QDATA
+#   /home/quarry-intake/release/verify.sh QDATA
 #
 # Runs the isolation runbook's checklist and every harness container check,
 # builds polyfetch from a read-only snapshot, and kills a run to test the
-# cleanup. Commands are fixed and harmless; nothing Qwen wrote runs. Saves a
+# cleanup. Every command is fixed, written for this check; nothing Qwen wrote
+# runs. Saves a
 # report in /home/quarry-export/reports, which the maintainer can read.
 # Exits with 1 if any check fails.
 set -uo pipefail
@@ -21,10 +22,13 @@ slot0=$qdata/upper/0
 disk_test=$qdata/upper/disk-test
 intake_repo=/home/quarry-intake/polyfetch.git
 
+# New folders and files inherit the export folder's group. Don't chmod a
+# folder: quarry isn't in that group, so the kernel would drop the
+# set-group-ID bit, and later files would lose the group.
+umask 0027
 reports=/home/quarry-export/reports
 mkdir -p "$reports"
-chmod 2750 "$reports"
-report=$reports/stage2-verify-$(date -u +%Y%m%dT%H%M%SZ).txt
+report=$reports/verify-$(date -u +%Y%m%dT%H%M%SZ).txt
 install -m 0640 /dev/null "$report"
 fails=0
 
@@ -58,6 +62,9 @@ refused home_closed "/home/$operator is closed" ls "/home/$operator"
 refused ssh_keys_closed "SSH keys are closed" cat "/home/$operator/.ssh/id_ed25519"
 refused docker_closed "no Docker access" docker ps
 refused no_sudo "no sudo" sudo -n true
+# The services can't hide the kernel log (ProtectKernelLogs breaks Podman).
+refused kernel_log_closed "kernel log unreadable" dmesg
+refused journal_closed "system journal unreadable" journalctl --system -n 1 -q
 groups=$(id -Gn | tr ' ' '\n' | sort | tr '\n' ' ')
 if [ "$groups" = "quarry quarry-intake " ]; then row groups PASS "$groups"; else row groups FAIL "$groups"; fi
 refused intake_read_only "intake is read-only" touch /home/quarry-intake/x
@@ -83,6 +90,21 @@ case $cgroup in
   *"user@$(id -u).service"*) row user_manager PASS "containers run under quarry's user manager" ;;
   *) row user_manager FAIL "cgroup $cgroup" ;;
 esac
+if [ -n "${INVOCATION_ID:-}" ]; then
+  row in_service INFO "running in a systemd service"
+  # ProtectHome=tmpfs: other homes don't exist here at all.
+  if [ ! -e "/home/$operator" ]; then row service_home_hidden PASS "/home/$operator isn't there"
+  else row service_home_hidden FAIL "/home/$operator is visible"; fi
+  # ProtectProc=invisible: other users' processes can't be seen.
+  others=$(ps -e -o user= | sort -u | grep -vx quarry | tr '\n' ' ')
+  if [ -z "$others" ]; then row service_processes_hidden PASS "only quarry's processes are visible"
+  else row service_processes_hidden FAIL "visible: $others"; fi
+fi
+if [ -n "$(ls -A /home/quarry-export/reports 2>/dev/null)" ]; then
+  bad=$(find /home/quarry-export \( -type d ! -perm -g+rx -o -type f ! -perm -g+r -o ! -group quarry-review \) -printf '%M %g %p\n' | head -5)
+  if [ -z "$bad" ]; then row export_readable PASS "the maintainer's group can read every export"
+  else row export_readable FAIL "$(echo "$bad" | tr '\n' ' ')"; fi
+fi
 say ""
 
 # Source snapshot
@@ -96,13 +118,16 @@ else
   mkdir -p "$(dirname "$mirror")"
   git clone --quiet --mirror --upload-pack "$upload_pack" "file://$intake_repo" "$mirror"
 fi
-if snap=$("$here/snapshot.sh" "$mirror" main "$qdata" 2>&1); then
+# Only standard output is the path; messages go to a separate file.
+snap_errors=$(mktemp)
+if snap=$("$here/snapshot.sh" "$mirror" main "$qdata" 2>"$snap_errors"); then
   row snapshot PASS "$snap is read-only"
   refused snapshot_frozen "even its owner can't change it" podman unshare touch "$snap/x"
 else
-  row snapshot FAIL "$(echo "$snap" | tail -n 2 | tr '\n' ' ')"
+  row snapshot FAIL "$(tail -n 2 "$snap_errors" | tr '\n' ' ')"
   snap=
 fi
+rm -f "$snap_errors"
 say ""
 
 # Harness container checks, including the full-disk check on the 1G slot.

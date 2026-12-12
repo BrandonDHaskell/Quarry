@@ -605,7 +605,7 @@ pub fn run_capped(mut command: Command, limits: &Limits) -> Result<Captured, Str
         }
     }
     // Stopping early: the process may still be running. Killing a process
-    // that has already exited fails harmlessly.
+    // that has already exited returns an error, which is ignored.
     if cut || timed_out {
         let _ = child.kill();
     }

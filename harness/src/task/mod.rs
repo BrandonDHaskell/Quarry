@@ -357,6 +357,11 @@ pub struct Settings {
     pub tool_limits: crate::tools::Limits,
     pub sandbox_limits: sandbox::Limits,
     pub retry_delay: Duration,
+    /// Scripted replies instead of the model server.
+    pub replay: Option<crate::replay::Replay>,
+    /// After the run, copies of the log, diff and report go in a new folder
+    /// here, readable by the folder's group.
+    pub export: Option<PathBuf>,
 }
 
 /// What a run produced.
@@ -367,6 +372,34 @@ pub struct Outcome {
     pub log: PathBuf,
     pub report: PathBuf,
     pub diff: Option<PathBuf>,
+    /// The folder the files were copied to, if exported.
+    pub exported: Option<PathBuf>,
+}
+
+/// Files that mark a source as the Quarry repo, which agents never work on.
+const QUARRY_MARKERS: [&str; 3] = [
+    "docs/implementation/harness-design.md",
+    "docs/implementation/isolation-runbook.md",
+    "harness/src/agent_loop.rs",
+];
+
+/// Refuses the Quarry repo as a task's source.
+///
+/// # Errors
+///
+/// Returns a message when the source looks like Quarry.
+pub fn refuse_quarry(source: &Path) -> Result<(), String> {
+    let found = QUARRY_MARKERS
+        .iter()
+        .filter(|m| source.join(m).exists())
+        .count();
+    if found >= 2 {
+        return Err(format!(
+            "{} looks like the Quarry repo; Quarry is never a target of its own agents",
+            source.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Runs one task to its end: agent, diff, final check, report.
@@ -378,6 +411,7 @@ pub struct Outcome {
 /// verdict in the log.
 pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, String> {
     let s = settings;
+    refuse_quarry(&s.task.source)?;
     let run_id = crate::events::unique_run_id(SystemTime::now(), std::process::id());
     let mut log = EventLog::create(&s.out_dir, &run_id)
         .map_err(|e| format!("cannot create a log in {}: {e}", s.out_dir.display()))?;
@@ -410,6 +444,7 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
             "tool_cpu_seconds": s.task.limits.tool_cpu.as_secs_f64(),
             "slot": s.slot,
         }),
+        replay: s.replay.as_ref(),
     };
     let mut toolbox = tools::SandboxTools::new(sandbox, &s.task, s.tool_limits);
     let end = agent_loop::run(&loop_settings, &mut toolbox, &mut log, progress)?;
@@ -505,13 +540,77 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
     let mut text = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
     text.push(b'\n');
     write_private(&report_path, &text)?;
+    let files: Vec<PathBuf> = [
+        Some(log.path().to_path_buf()),
+        diff_path.clone(),
+        Some(report_path.clone()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let exported = match &s.export {
+        Some(dir) => Some(export(dir, &s.task.id, &run_id, &files)?),
+        None => None,
+    };
     Ok(Outcome {
         stop,
         verdict,
         log: log.path().to_path_buf(),
         report: report_path,
         diff: diff_path,
+        exported,
     })
+}
+
+/// Copies `files` into `dir/TASK/RUN/`, readable by the folder's group.
+///
+/// The export folder is set-group-ID and belongs to a group `quarry` isn't
+/// in, so new folders and files inherit that group. Changing a folder's mode
+/// would drop the set-group-ID bit, because `quarry` isn't a member, so
+/// folders are left as made and only checked: the process's umask must let
+/// the group read (the service sets 0027).
+///
+/// # Errors
+///
+/// Fails if a copy fails or the result isn't readable by the group.
+pub fn export(dir: &Path, task: &str, run_id: &str, files: &[PathBuf]) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let target = dir.join(task).join(run_id);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o750)
+        .create(&target)
+        .map_err(|e| format!("cannot create {}: {e}", target.display()))?;
+    for folder in [dir.join(task), target.clone()] {
+        let meta =
+            fs::metadata(&folder).map_err(|e| format!("cannot read {}: {e}", folder.display()))?;
+        if meta.mode() & 0o050 != 0o050 {
+            return Err(format!(
+                "{} isn't readable by its group (mode {:o}); run with umask 0027",
+                folder.display(),
+                meta.mode() & 0o7777
+            ));
+        }
+    }
+    for file in files {
+        let name = file
+            .file_name()
+            .ok_or_else(|| format!("{} has no file name", file.display()))?;
+        let to = target.join(name);
+        let bytes = fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o640)
+            .open(&to)
+            .and_then(|mut f| f.write_all(&bytes))
+            .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+        // A file's mode can be set without losing anything: only folders
+        // carry the set-group-ID bit here.
+        fs::set_permissions(&to, fs::Permissions::from_mode(0o640))
+            .map_err(|e| format!("cannot set the mode of {}: {e}", to.display()))?;
+    }
+    Ok(target)
 }
 
 /// Writes a new file that only its owner can read.
@@ -621,6 +720,59 @@ mod tests {
             let error = check(&text).unwrap_err();
             assert!(error.contains(wanted), "{to}: {error}");
         }
+    }
+
+    #[test]
+    fn refuses_the_quarry_repo() {
+        let scratch = Scratch::new();
+        assert!(refuse_quarry(scratch.path()).is_ok());
+        scratch.write("docs/implementation/harness-design.md", "");
+        assert!(
+            refuse_quarry(scratch.path()).is_ok(),
+            "one marker is a coincidence"
+        );
+        scratch.write("harness/src/agent_loop.rs", "");
+        assert!(
+            refuse_quarry(scratch.path())
+                .unwrap_err()
+                .contains("Quarry")
+        );
+    }
+
+    #[test]
+    fn exports_copies_the_group_can_read() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let scratch = Scratch::new();
+        scratch.write("out/run.jsonl", "log\n");
+        scratch.write("out/run.diff", "diff\n");
+        let files = [
+            scratch.path().join("out/run.jsonl"),
+            scratch.path().join("out/run.diff"),
+        ];
+        let dir = scratch.path().join("export");
+        let target = export(&dir, "clamp", "run", &files).unwrap();
+        assert_eq!(target, dir.join("clamp/run"));
+        for name in ["run.jsonl", "run.diff"] {
+            let meta = fs::metadata(target.join(name)).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o640, "{name}");
+        }
+        assert_eq!(
+            fs::read_to_string(target.join("run.diff")).unwrap(),
+            "diff\n"
+        );
+        // A second run of the same task goes in its own folder; the same run
+        // twice is refused rather than overwritten.
+        assert!(export(&dir, "clamp", "run2", &files).is_ok());
+        assert!(export(&dir, "clamp", "run", &files).is_err());
+
+        // A task folder the group can't read is refused, not changed.
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(dir.join("closed"))
+            .unwrap();
+        fs::set_permissions(dir.join("closed"), fs::Permissions::from_mode(0o700)).unwrap();
+        let e = export(&dir, "closed", "run", &files).unwrap_err();
+        assert!(e.contains("umask 0027"), "{e}");
     }
 
     #[test]
