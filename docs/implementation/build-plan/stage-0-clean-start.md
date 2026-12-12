@@ -2,7 +2,7 @@
 
 **Goal:** get the existing work onto `main`, with checks that stop mistakes from being merged.
 
-**Status:** In progress
+**Status:** Done
 
 ## What this stage delivers
 
@@ -70,3 +70,5 @@ Tools for Qwen, containers, host changes, and the Docker fix.
 - **Admin bypass, kept on purpose:** the maintainer is the only person on the repo and chose to let admins bypass the ruleset on PRs. It doesn't allow direct pushes to `main`. Reviews aren't the reason to need it, since none are required; it allows deliberately merging past failing checks. The "Done when" check above was reworded to match.
 - **Test PR #3:** `rust` failed on the deliberate formatting error, `scripts-and-docs` passed, and GitHub reported the PR as blocked. It was closed and its branch deleted.
 - **Dependabot alerts** were turned on through the GitHub API with the maintainer's approval, and showed no open alerts. Automatic security-update PRs stay off.
+- **Chat check, December 12, 2026:** the maintainer confirmed `harness chat` works with a release build of the merged `main`.
+- **Found after the review, not fixed:** `serve-qwen.sh start` fails if a stopped `quarry-vllm` container is still there; run `stop` first. Also, right after `start`, chat reports "cannot reach the model server" until vLLM finishes loading (`logs` shows when it's ready). Possible fixes: `start` removes a stopped container and waits until the server is ready, and the harness error hints that the server may still be loading.

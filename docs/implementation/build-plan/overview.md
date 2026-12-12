@@ -6,7 +6,7 @@ This is the order for building Quarry. The goal of the early stages is a working
 
 | Stage | In brief | Status |
 |---|---|---|
-| [0. Clean start](stage-0-clean-start.md) | Add automatic checks and merge the existing work | Not started |
+| [0. Clean start](stage-0-clean-start.md) | Add automatic checks and merge the existing work | Done |
 | [1. Read-only agent](stage-1-read-only-agent.md) | Let Qwen read and search one folder to answer questions | Not started |
 | [2. Sandbox](stage-2-sandbox.md) | Build the locked-down container that agent code will run in | Not started |
 | [3. Coding agent](stage-3-coding-agent.md) | Secure Docker access, then let Qwen edit, build and test code | Not started |
