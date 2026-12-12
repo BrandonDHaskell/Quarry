@@ -40,7 +40,7 @@ It needs no host changes.
 - [x] Maintainer: protect `main` on GitHub. Require a PR and passing checks, and block force pushes and deletion. Don't require an approving review.
 - [ ] Maintainer: turn on Dependabot alerts.
 - [x] Update local `main`.
-- [ ] With approval, delete the merged branches, locally and on GitHub.
+- [x] With approval, delete the merged branches, locally and on GitHub.
 
 ## Done when
 
