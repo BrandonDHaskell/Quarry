@@ -110,6 +110,15 @@ pub fn run_id(now: SystemTime, pid: u32) -> String {
     format!("{compact}Z-{pid}")
 }
 
+/// A run ID that no other run in this process has: the second, the process,
+/// and a counter after the first. Container names come from it.
+pub fn unique_run_id(now: SystemTime, pid: u32) -> String {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = run_id(now, pid);
+    if n == 0 { id } else { format!("{id}-{n}") }
+}
+
 /// RFC 3339 UTC time with milliseconds.
 pub fn utc(time: SystemTime) -> String {
     let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();

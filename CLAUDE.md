@@ -16,6 +16,9 @@ The build plan decides the order of work. The design doc and runbook decide how 
 |---|---|
 | `harness/src/inference.rs` | Streaming client for the model server |
 | `harness/src/chat.rs` | `harness chat` |
+| `harness/src/agent_loop.rs` | The agent loop shared by `harness agent` and `harness task` |
+| `harness/src/sandbox/` | The locked-down container (Stage 2) |
+| `harness/src/task/` | `harness task`: coding tools, cheating scan, final check (Stage 3) |
 | `harness/src/main.rs` | Command line |
 | `scripts/serve-qwen.sh` | Starts and stops the model server (a system service) |
 | `scripts/host/` | Host setup scripts the maintainer runs as root |

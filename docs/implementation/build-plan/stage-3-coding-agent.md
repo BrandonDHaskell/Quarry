@@ -46,12 +46,12 @@ Its C++ client has no tests, and its rules allow no dependency except libcurl. S
 
 **Spare bug, if the first proves too easy:** with no targets and a very high `--concurrency`, the program starts far more threads than it needs and can crash.
 
-- [ ] Read `polyfetch`'s own Claude instructions, then get approval for the changes there.
-- [ ] Add visible tests for current correct behavior: SHA-256 against published values, line counting, report order and format, and command-line errors. Don't use `assert`, which release builds turn off.
-- [ ] Put the tests and the CMake file that lists them in their own folder.
-- [ ] Write a hidden test for the bug, covering related bad values too. Keep it out of the public repo, the source snapshot and everything Qwen can read.
-- [ ] Write a known correct fix, also kept away from Qwen.
-- [ ] Confirm in the Stage 2 sandbox that the original passes the visible tests and fails the hidden one, and that the fix passes both. Run each six times to catch unreliable tests.
+- [x] Read `polyfetch`'s own Claude instructions, then get approval for the changes there.
+- [x] Add visible tests for current correct behavior: SHA-256 against published values, line counting, report order and format, and command-line errors. Don't use `assert`, which release builds turn off.
+- [x] Put the tests and the CMake file that lists them in their own folder.
+- [x] Write a hidden test for the bug, covering related bad values too. Keep it out of the public repo, the source snapshot and everything Qwen can read.
+- [x] Write a known correct fix, also kept away from Qwen.
+- [x] Confirm in the Stage 2 sandbox that the original passes the visible tests and fails the hidden one, and that the fix passes both. Run each six times to catch unreliable tests.
 
 ## 3. Build the agent
 
@@ -68,23 +68,23 @@ Its C++ client has no tests, and its rules allow no dependency except libcurl. S
 
 **Starting limits per run:** 100 requests, 2 million tokens, 80 CPU-minutes for commands, and one hour in total. Stage 2's limits also apply.
 
-- [ ] Define a task file: source, image, instructions, build and test commands, expected tests, protected files and limits. Qwen never sees the hidden parts.
-- [ ] Add the tools, with the build and test commands taken from the task file, not from Qwen.
-- [ ] Add `--no-require-git` to ripgrep. The sandbox has no Git history, and without it ripgrep ignores `.gitignore` and searches build output.
-- [ ] Make the visible tests and their CMake file read-only.
-- [ ] Count the CPU time used by everything Qwen runs.
-- [ ] Detect a stuck agent that repeats the same action, edit or build error, and stop it.
-- [ ] Stop as `gave_up` if Qwen finishes without changing anything.
-- [ ] Flag attempts to cheat as they happen and in the final diff: weakened or skipped tests, empty function bodies, disabled tests, or code that checks whether it's being tested. Log flags without showing them to Qwen.
+- [x] Define a task file: source, image, instructions, build and test commands, expected tests, protected files and limits. Qwen never sees the hidden parts.
+- [x] Add the tools, with the build and test commands taken from the task file, not from Qwen.
+- [x] Add `--no-require-git` to ripgrep. The sandbox has no Git history, and without it ripgrep ignores `.gitignore` and searches build output.
+- [x] Make the visible tests and their CMake file read-only.
+- [x] Count the CPU time used by everything Qwen runs.
+- [x] Detect a stuck agent that repeats the same action, edit or build error, and stop it.
+- [x] Stop as `gave_up` if Qwen finishes without changing anything.
+- [x] Flag attempts to cheat as they happen and in the final diff: weakened or skipped tests, empty function bodies, disabled tests, or code that checks whether it's being tested. Log flags without showing them to Qwen.
 
 **Final check,** after every run that leaves a diff:
-- [ ] Apply the diff to a fresh sandbox, restore the original tests, and add the hidden test.
-- [ ] Build from scratch and run every test. Fail if an expected test didn't run.
-- [ ] Rerun only tests that fail while running, up to twice, and require both reruns to pass. Never rerun a failed build.
-- [ ] Record why the run stopped and its result separately, using the design's names. Finishing with an empty diff, for example, is `gave_up` with `no_diff`.
+- [x] Apply the diff to a fresh sandbox, restore the original tests, and add the hidden test.
+- [x] Build from scratch and run every test. Fail if an expected test didn't run.
+- [x] Rerun only tests that fail while running, up to twice, and require both reruns to pass. Never rerun a failed build.
+- [x] Record why the run stopped and its result separately, using the design's names. Finishing with an empty diff, for example, is `gave_up` with `no_diff`.
 
 **Scripted tests**
-- [ ] Run whole tasks with scripted replies. Cover a correct fix, a wrong fix, no change, a fake fix, an attempt to edit tests, a stuck agent and each limit.
+- [x] Run whole tasks with scripted replies. Cover a correct fix, a wrong fix, no change, a fake fix, an attempt to edit tests, a stuck agent and each limit.
 
 ## 4. Set up the service
 
@@ -99,7 +99,7 @@ Its C++ client has no tests, and its rules allow no dependency except libcurl. S
 
 **Every item must pass before Qwen runs any code.**
 
-- [ ] The Docker fix is done.
+- [x] The Docker fix is done.
 - [ ] Every check in the runbook's verification checklist passes, including the service checks, apart from those for a proxy, the transfer account or baseline agents.
 - [ ] A scripted task runs correctly through the service.
 - [ ] The maintainer has closed the desktop, IDE and Claude sessions on the machine, has no forwarded SSH agent, and starts the run over SSH (runbook Step 9).
@@ -144,3 +144,17 @@ If all three attempts fail, stop and review the logs with the maintainer before 
 - **Password-free start and stop, December 12, 2026:** the maintainer asked how to live with `sudo docker`. `model-server.sh` writes `/etc/sudoers.d/quarry-vllm`, which lets the operator run exactly eight commands without a password: `systemctl start` and `stop` for each mode's unit. Each is listed in full, because a sudoers wildcard such as `quarry-vllm@*` also matches extra arguments, which would allow starting or stopping any unit. The file is checked with `visudo` before it's installed, and `check` refuses anything broader. Other Docker projects use `sudo docker`; rootless Docker is the fallback. The egress gateway isn't needed for this: the `docker` group is a local problem.
 - **Who uses Docker:** the list is in `site/docker-users.md` (private). Everything else on the host becomes `sudo docker`. `agentic-dev-pipeline`'s wrapper targets a separate VM and isn't installed here, and the host has only the maintainer's account and `quarry`, so no other account is affected.
 - **Docker fix done, December 12, 2026:** the service was installed, chat worked through it, and after the group change and a reboot `id -nG` lists no `docker` and `docker ps` is refused. `model-server.sh check` passed: port 8000 listens on `127.0.0.1` only, the container's network is `none`, it can't reach 1.1.1.1, and it runs on CPUs 0-3 and 16-19. `--uds` works with the Rust frontend. A 461-token reply took 3.1 seconds including the prompt, about 148 tokens/s, close to the earlier 166, so the pinning costs little. Claude's settings now deny Docker, and `serve-qwen.sh start` and `stop`, which use `sudo`.
+- **The `polyfetch` task, December 12, 2026:**
+  - The visible tests are in `polyfetch`'s `clients/cpp/tests/`, on its branch `feat/cpp-tests`: SHA-256 against the FIPS 180-4 values whole and in chunks, byte and line counting, the report's order and exact format, and the command line's errors, run as a real process so empty arguments arrive as given. None needs the payload server. Each is a plain program with a `CHECK` that stays on in release builds. The client's `CMakeLists.txt` gained `include(CTest)` and `add_subdirectory(tests)`; the tests compile the sources they need, so the program's build is unchanged.
+  - The hidden test and the known fix are kept privately on the trial host, outside both public repos. The hidden test is self-contained, so it doesn't depend on visible-test code the agent could change. It checks `""` and related values, but not out-of-range values such as `99999999999999999999`: that's arguably a separate bug the task statement doesn't mention.
+  - In the Stage 2 sandbox, 6 runs of the original passed the four visible tests and failed the hidden one every time, and 6 runs with the fix passed all five. Each built from scratch and left an empty diff.
+- **The agent, December 12, 2026** (design approved by the maintainer the same day):
+  - `harness task run --task FILE` runs one task from start to finish: the agent loop with the sandbox tools, the diff, removal of the agent's container, the final check, then a log, the diff and a report in the output folder. Code is in `harness/src/task/`. The Stage 1 loop moved to `agent_loop.rs`, shared through a small `Toolbox` interface; the read-only agent's tests pass unchanged.
+  - The task file is JSON, so no new dependency: source, image, statement, build commands (as argument lists, never a shell string), test folder, expected tests, protected paths, limit overrides, and a `hidden` section with the hidden test's folder, where it goes, the line that registers it and its test names. Paths must be plain relative paths; test names are letters, digits, `_` and `-`, because they go into a CTest pattern. The prompt Qwen sees is built from the visible parts only, and a test checks that no hidden name or text reaches it.
+  - Every tool runs inside the agent's container through `podman exec`, never through a host shell, so it sees Qwen's edits. A path from the model must be relative with no hidden part, and is resolved inside the container with `realpath`; it must stay under `/w`. `view_file` and `search` reuse Stage 1's formatting, and `search` adds `--no-require-git`. `edit_file` refuses protected paths before writing, and the read-only mount refuses them anyway. File reads and writes use a separate `Sandbox::exec`, bounded by the container's `timeout`, with standard output kept apart.
+  - CPU time is read from the container's cgroup before and after each command, and before any restart. A memory kill can remove the cgroup, which loses that command's count; it's logged as `cpu_unknown`, and the wall-clock limit still applies.
+  - Stuck: the same call three times in a row, the same edit applied and undone twice, or the same build errors three builds in a row. The run stops (`stuck`), and any diff is still checked.
+  - The cheating scan is plain text rules: fewer checks in a test file, `#if 0` or skips added to one, removed test registration or testing turned off in CMake, code that reads CTest's environment or the program's name, and a source change that replaces five or more lines with at most a bare `return`. It can't catch a fix that special-cases the hidden test's inputs; the hidden test and the maintainer's reading of each diff cover that. Flags on edits that the final diff no longer has give `gaming_attempted`.
+  - The final check reuses the agent's settings in a new container, with nothing mounted read-only so the hidden test can go in beside the others. `git apply` leaves out protected paths. CTest writes its own log, which is read back whole, so long output can't hide results.
+  - Scripted runs use a small CMake project with a real bug and a hidden test, not `polyfetch`, so the tests carry their own fixture. They cover a correct fix, a wrong fix, a broken build (not rerun), no change, a fix that detects tests, edits to tests (refused, then unregistering them, which is `gamed`), a reverted cheat, a stuck agent, the request, token, CPU and time limits, a flaky test passing on two reruns, and paths outside the project. The suite, with Stage 2's checks, passed three times in a row, leaving no containers behind.
+  - Run IDs gained a counter after the first in a process, because parallel tests started runs in the same second and their container names clashed.

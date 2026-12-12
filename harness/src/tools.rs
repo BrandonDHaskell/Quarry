@@ -5,6 +5,7 @@
 //! part, and be a regular file or folder. The folder is assumed not to change
 //! while a run reads it: Qwen can't write, and the maintainer picks it.
 
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
@@ -120,7 +121,93 @@ impl Root {
     }
 }
 
-fn has_hidden_part(path: &Path) -> bool {
+/// Formats lines of a file for the model: numbered, within the limits, with
+/// a note where the output was cut. `shown` is the path to print and
+/// `requested` the one the model gave, for messages. `size` is the file's
+/// full size, which may be more than `bytes` holds.
+///
+/// # Errors
+///
+/// Returns a message for the model for a binary file, a range that doesn't
+/// fit the file, or a large file shown without a range.
+pub fn format_view(
+    shown: &str,
+    requested: &str,
+    bytes: &[u8],
+    size: u64,
+    (start, end): (Option<usize>, Option<usize>),
+    limits: &Limits,
+) -> Result<String, String> {
+    let path = requested;
+    if bytes[..bytes.len().min(BINARY_PROBE_BYTES)].contains(&0) {
+        return Err(format!("{path} is a binary file ({size} bytes)"));
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let total = lines.len();
+
+    let (first, last) = match (start, end) {
+        (None, None) => {
+            if total > limits.view_lines || bytes.len() > limits.view_bytes {
+                return Err(format!(
+                    "{path} has {total} lines ({size} bytes); give start_line and end_line, at most {} lines",
+                    limits.view_lines
+                ));
+            }
+            (1, total)
+        }
+        (start, end) => {
+            let first = start.unwrap_or(1).max(1);
+            let last = end.unwrap_or(total).min(total);
+            if first > total {
+                return Err(format!("{path} has only {total} lines"));
+            }
+            if last < first {
+                return Err(format!("end_line {last} is before start_line {first}"));
+            }
+            (first, last)
+        }
+    };
+
+    let mut out = format!("{} (lines {first}-{last} of {total})", shown);
+    if matches!(text, std::borrow::Cow::Owned(_)) {
+        out.push_str(" [bytes that aren't valid UTF-8 are shown as \u{fffd}]");
+    }
+    out.push('\n');
+    let header = out.len();
+    let mut shown_to = first - 1;
+    for (n, line) in lines[first - 1..last].iter().enumerate() {
+        let number = first + n;
+        if number - first >= limits.view_lines {
+            break;
+        }
+        let mut entry = format!("{number}\t");
+        let chars = line.chars().count();
+        if chars > MAX_LINE_CHARS {
+            entry.extend(line.chars().take(MAX_LINE_CHARS));
+            entry.push_str(&format!(" [line cut: {chars} characters]"));
+        } else {
+            entry.push_str(line);
+        }
+        entry.push('\n');
+        if out.len() - header + entry.len() > limits.view_bytes {
+            break;
+        }
+        out.push_str(&entry);
+        shown_to = number;
+    }
+    if shown_to < last {
+        out.push_str(&format!(
+            "[cut at {} lines or {} KB; continue from line {}]\n",
+            limits.view_lines,
+            limits.view_bytes / 1024,
+            shown_to + 1
+        ));
+    }
+    Ok(out)
+}
+
+pub fn has_hidden_part(path: &Path) -> bool {
     path.components().any(|part| match part {
         Component::Normal(name) => name.as_encoded_bytes().starts_with(b"."),
         Component::ParentDir => true,
@@ -312,73 +399,14 @@ impl Tools {
         fs::File::open(&full)
             .and_then(|f| f.take(MAX_FILE_BYTES).read_to_end(&mut bytes))
             .map_err(|e| format!("{path}: {}", describe_io(&e)))?;
-        if bytes[..bytes.len().min(BINARY_PROBE_BYTES)].contains(&0) {
-            return Err(format!("{path} is a binary file ({size} bytes)"));
-        }
-        let text = String::from_utf8_lossy(&bytes);
-        let lines: Vec<&str> = text.lines().collect();
-        let total = lines.len();
-        let limits = &self.limits;
-
-        let (first, last) = match (start, end) {
-            (None, None) => {
-                if total > limits.view_lines || bytes.len() > limits.view_bytes {
-                    return Err(format!(
-                        "{path} has {total} lines ({size} bytes); give start_line and end_line, at most {} lines",
-                        limits.view_lines
-                    ));
-                }
-                (1, total)
-            }
-            (start, end) => {
-                let first = start.unwrap_or(1).max(1);
-                let last = end.unwrap_or(total).min(total);
-                if first > total {
-                    return Err(format!("{path} has only {total} lines"));
-                }
-                if last < first {
-                    return Err(format!("end_line {last} is before start_line {first}"));
-                }
-                (first, last)
-            }
-        };
-
-        let mut out = format!("{} (lines {first}-{last} of {total})", relative.display());
-        if matches!(text, std::borrow::Cow::Owned(_)) {
-            out.push_str(" [bytes that aren't valid UTF-8 are shown as \u{fffd}]");
-        }
-        out.push('\n');
-        let header = out.len();
-        let mut shown_to = first - 1;
-        for (n, line) in lines[first - 1..last].iter().enumerate() {
-            let number = first + n;
-            if number - first >= limits.view_lines {
-                break;
-            }
-            let mut entry = format!("{number}\t");
-            let chars = line.chars().count();
-            if chars > MAX_LINE_CHARS {
-                entry.extend(line.chars().take(MAX_LINE_CHARS));
-                entry.push_str(&format!(" [line cut: {chars} characters]"));
-            } else {
-                entry.push_str(line);
-            }
-            entry.push('\n');
-            if out.len() - header + entry.len() > limits.view_bytes {
-                break;
-            }
-            out.push_str(&entry);
-            shown_to = number;
-        }
-        if shown_to < last {
-            out.push_str(&format!(
-                "[cut at {} lines or {} KB; continue from line {}]\n",
-                limits.view_lines,
-                limits.view_bytes / 1024,
-                shown_to + 1
-            ));
-        }
-        Ok(out)
+        format_view(
+            &relative.display().to_string(),
+            path,
+            &bytes,
+            size,
+            (start, end),
+            &self.limits,
+        )
     }
 
     /// Runs ripgrep. Errors are messages for the model.
@@ -405,10 +433,22 @@ impl Tools {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .args(["--no-config", "--color=never", "--no-messages"]);
-        match mode {
-            SearchMode::Text => {
-                command.args([
+            .args(search_args(mode, pattern, relative.as_os_str()));
+        let output = run_capped(command, &self.limits)?;
+        format_search(mode, &output, &self.limits)
+    }
+}
+
+/// Ripgrep's arguments for a search of `relative`, which must already be
+/// checked; `.` is the whole folder.
+pub fn search_args(mode: SearchMode, pattern: &str, relative: &OsStr) -> Vec<OsString> {
+    let mut args: Vec<OsString> = ["--no-config", "--color=never", "--no-messages"]
+        .map(OsString::from)
+        .to_vec();
+    match mode {
+        SearchMode::Text => {
+            args.extend(
+                [
                     "--line-number",
                     "--with-filename",
                     "--no-heading",
@@ -416,79 +456,98 @@ impl Tools {
                     "--max-columns-preview",
                     "-e",
                     pattern,
-                ]);
-            }
-            SearchMode::Files => {
-                // A glob is an override in ripgrep, so it would also list
-                // hidden files. The last matching glob wins, so this one
-                // keeps every hidden path out, whatever the pattern says.
-                command
-                    .arg("--files")
-                    .arg(format!("--iglob={pattern}"))
-                    .arg("--iglob=!.*");
-            }
+                ]
+                .map(OsString::from),
+            );
         }
-        command.arg("--").arg(&relative);
-        let output = run_capped(command, &self.limits)?;
-
-        // ripgrep: 0 found something, 1 found nothing, 2 an error.
-        if output.status == Some(2) && output.lines.is_empty() {
-            let message = output.stderr.trim();
-            return Err(if message.is_empty() {
-                "search failed".to_owned()
-            } else {
-                format!("search failed: {message}")
-            });
+        SearchMode::Files => {
+            // A glob is an override in ripgrep, so it would also list
+            // hidden files. The last matching glob wins, so this one keeps
+            // every hidden path out, whatever the pattern says.
+            args.push("--files".into());
+            args.push(format!("--iglob={pattern}").into());
+            args.push("--iglob=!.*".into());
         }
-        if output.lines.is_empty() {
-            return Ok(if output.timed_out {
-                format!(
-                    "no results within {} seconds; narrow the search",
-                    self.limits.search_time.as_secs()
-                )
-            } else {
-                "no results".to_owned()
-            });
-        }
-        // A second guard: no listed path may have a hidden part.
-        let lines = output
-            .lines
-            .iter()
-            .map(|l| l.strip_prefix("./").unwrap_or(l))
-            .filter(|l| mode == SearchMode::Text || !has_hidden_part(Path::new(l)))
-            .collect::<Vec<_>>();
-        if lines.is_empty() {
-            return Ok("no results".to_owned());
-        }
-        let mut out = lines.join("\n");
-        out.push('\n');
-        if output.cut {
-            out.push_str(&format!(
-                "[cut at {} results or {} KB; narrow the search]\n",
-                self.limits.search_results,
-                self.limits.search_bytes / 1024
-            ));
-        } else if output.timed_out {
-            out.push_str(&format!(
-                "[stopped after {} seconds; results may be missing]\n",
-                self.limits.search_time.as_secs()
-            ));
-        }
-        Ok(out)
     }
+    args.push("--".into());
+    args.push(relative.to_owned());
+    args
 }
 
-struct Captured {
-    lines: Vec<String>,
-    stderr: String,
-    status: Option<i32>,
-    cut: bool,
-    timed_out: bool,
+/// Formats ripgrep's results for the model.
+///
+/// # Errors
+///
+/// Returns a message for the model when ripgrep failed.
+pub fn format_search(
+    mode: SearchMode,
+    output: &Captured,
+    limits: &Limits,
+) -> Result<String, String> {
+    // ripgrep: 0 found something, 1 found nothing, 2 an error.
+    if output.status == Some(2) && output.lines.is_empty() {
+        let message = output.stderr.trim();
+        return Err(if message.is_empty() {
+            "search failed".to_owned()
+        } else {
+            format!("search failed: {message}")
+        });
+    }
+    if output.lines.is_empty() {
+        return Ok(if output.timed_out {
+            format!(
+                "no results within {} seconds; narrow the search",
+                limits.search_time.as_secs()
+            )
+        } else {
+            "no results".to_owned()
+        });
+    }
+    // A second guard: no listed path may have a hidden part.
+    let lines = output
+        .lines
+        .iter()
+        .map(|l| l.strip_prefix("./").unwrap_or(l))
+        .filter(|l| mode == SearchMode::Text || !has_hidden_part(Path::new(l)))
+        .collect::<Vec<_>>();
+    if lines.is_empty() {
+        return Ok("no results".to_owned());
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    if output.cut {
+        out.push_str(&format!(
+            "[cut at {} results or {} KB; narrow the search]\n",
+            limits.search_results,
+            limits.search_bytes / 1024
+        ));
+    } else if output.timed_out {
+        out.push_str(&format!(
+            "[stopped after {} seconds; results may be missing]\n",
+            limits.search_time.as_secs()
+        ));
+    }
+    Ok(out)
+}
+
+/// What a capped run of ripgrep printed.
+pub struct Captured {
+    pub lines: Vec<String>,
+    pub stderr: String,
+    pub status: Option<i32>,
+    pub cut: bool,
+    pub timed_out: bool,
 }
 
 /// Runs a command, collecting at most the result and byte limits of its
 /// output lines, and killing it once it has enough or runs out of time.
-fn run_capped(mut command: Command, limits: &Limits) -> Result<Captured, String> {
+/// Runs ripgrep (`command`, with stdout and stderr piped) and keeps at most
+/// the result limits, stopping it at the time limit.
+///
+/// # Errors
+///
+/// Fails if it can't be started or waited for.
+pub fn run_capped(mut command: Command, limits: &Limits) -> Result<Captured, String> {
     let mut child = command
         .spawn()
         .map_err(|e| format!("cannot run ripgrep: {e}"))?;
