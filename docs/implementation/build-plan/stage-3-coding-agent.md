@@ -46,12 +46,12 @@ Its C++ client has no tests, and its rules allow no dependency except libcurl. S
 
 **Spare bug, if the first proves too easy:** with no targets and a very high `--concurrency`, the program starts far more threads than it needs and can crash.
 
-- [ ] Read `polyfetch`'s own Claude instructions, then get approval for the changes there.
-- [ ] Add visible tests for current correct behavior: SHA-256 against published values, line counting, report order and format, and command-line errors. Don't use `assert`, which release builds turn off.
-- [ ] Put the tests and the CMake file that lists them in their own folder.
-- [ ] Write a hidden test for the bug, covering related bad values too. Keep it out of the public repo, the source snapshot and everything Qwen can read.
-- [ ] Write a known correct fix, also kept away from Qwen.
-- [ ] Confirm in the Stage 2 sandbox that the original passes the visible tests and fails the hidden one, and that the fix passes both. Run each six times to catch unreliable tests.
+- [x] Read `polyfetch`'s own Claude instructions, then get approval for the changes there.
+- [x] Add visible tests for current correct behavior: SHA-256 against published values, line counting, report order and format, and command-line errors. Don't use `assert`, which release builds turn off.
+- [x] Put the tests and the CMake file that lists them in their own folder.
+- [x] Write a hidden test for the bug, covering related bad values too. Keep it out of the public repo, the source snapshot and everything Qwen can read.
+- [x] Write a known correct fix, also kept away from Qwen.
+- [x] Confirm in the Stage 2 sandbox that the original passes the visible tests and fails the hidden one, and that the fix passes both. Run each six times to catch unreliable tests.
 
 ## 3. Build the agent
 
@@ -144,3 +144,7 @@ If all three attempts fail, stop and review the logs with the maintainer before 
 - **Password-free start and stop, December 12, 2026:** the maintainer asked how to live with `sudo docker`. `model-server.sh` writes `/etc/sudoers.d/quarry-vllm`, which lets the operator run exactly eight commands without a password: `systemctl start` and `stop` for each mode's unit. Each is listed in full, because a sudoers wildcard such as `quarry-vllm@*` also matches extra arguments, which would allow starting or stopping any unit. The file is checked with `visudo` before it's installed, and `check` refuses anything broader. Other Docker projects use `sudo docker`; rootless Docker is the fallback. The egress gateway isn't needed for this: the `docker` group is a local problem.
 - **Who uses Docker:** the list is in `site/docker-users.md` (private). Everything else on the host becomes `sudo docker`. `agentic-dev-pipeline`'s wrapper targets a separate VM and isn't installed here, and the host has only the maintainer's account and `quarry`, so no other account is affected.
 - **Docker fix done, December 12, 2026:** the service was installed, chat worked through it, and after the group change and a reboot `id -nG` lists no `docker` and `docker ps` is refused. `model-server.sh check` passed: port 8000 listens on `127.0.0.1` only, the container's network is `none`, it can't reach 1.1.1.1, and it runs on CPUs 0-3 and 16-19. `--uds` works with the Rust frontend. A 461-token reply took 3.1 seconds including the prompt, about 148 tokens/s, close to the earlier 166, so the pinning costs little. Claude's settings now deny Docker, and `serve-qwen.sh start` and `stop`, which use `sudo`.
+- **The `polyfetch` task, December 12, 2026:**
+  - The visible tests are in `polyfetch`'s `clients/cpp/tests/`, on its branch `feat/cpp-tests`: SHA-256 against the FIPS 180-4 values whole and in chunks, byte and line counting, the report's order and exact format, and the command line's errors, run as a real process so empty arguments arrive as given. None needs the payload server. Each is a plain program with a `CHECK` that stays on in release builds. The client's `CMakeLists.txt` gained `include(CTest)` and `add_subdirectory(tests)`; the tests compile the sources they need, so the program's build is unchanged.
+  - The hidden test and the known fix are kept privately on the trial host, outside both public repos. The hidden test is self-contained, so it doesn't depend on visible-test code the agent could change. It checks `""` and related values, but not out-of-range values such as `99999999999999999999`: that's arguably a separate bug the task statement doesn't mention.
+  - In the Stage 2 sandbox, 6 runs of the original passed the four visible tests and failed the hidden one every time, and 6 runs with the fix passed all five. Each built from scratch and left an empty diff.
