@@ -1,0 +1,154 @@
+#!/bin/bash
+# Stage 2 verification. Run as quarry, in a full session
+# (sudo machinectl shell quarry@), after load-image.sh:
+#
+#   /home/quarry-intake/stage2/verify.sh QDATA
+#
+# Runs the isolation runbook's checklist and every harness container check,
+# builds polyfetch from a read-only snapshot, and kills a run to test the
+# cleanup. Commands are fixed and harmless; nothing Qwen wrote runs. Saves a
+# report in /home/quarry-export/reports, which the maintainer can read.
+# Exits with 1 if any check fails.
+set -uo pipefail
+
+qdata=${1:?usage: verify.sh QDATA}
+here=$(dirname "$(readlink -f "$0")")
+harness=$here/harness
+image=localhost/quarry-polyfetch:1
+operator=$(stat -c %U /home/quarry-intake)
+mirror=$HOME/mirrors/polyfetch.git
+slot0=$qdata/upper/0
+slot1=$qdata/upper/1
+
+reports=/home/quarry-export/reports
+mkdir -p "$reports"
+chmod 2750 "$reports"
+report=$reports/stage2-verify-$(date -u +%Y%m%dT%H%M%SZ).txt
+install -m 0640 /dev/null "$report"
+fails=0
+
+say() { echo "$*" | tee -a "$report"; }
+row() { # NAME PASS|FAIL|SKIP|INFO DETAIL
+  printf '%-30s %-4s %s\n' "$1" "$2" "$3" | tee -a "$report"
+  if [ "$2" = FAIL ]; then fails=$((fails + 1)); fi
+}
+# Passes when the command fails, as an attempt to get past a limit should.
+refused() { # NAME DETAIL COMMAND...
+  local name=$1 detail=$2
+  shift 2
+  if "$@" >/dev/null 2>&1; then row "$name" FAIL "succeeded: $*"; else row "$name" PASS "$detail"; fi
+}
+# A dropped connection times out (124); a refused or completed one doesn't.
+dropped() { # NAME HOST/PORT [RUNNER...]
+  local name=$1 target=$2
+  shift 2
+  "$@" timeout 5 bash -c "exec 3<>/dev/tcp/$target" >/dev/null 2>&1
+  local code=$?
+  if [ "$code" = 124 ]; then row "$name" PASS "$target dropped"; else row "$name" FAIL "$target: exit $code (not dropped)"; fi
+}
+
+say "Quarry Stage 2 verification, $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+say "kernel $(uname -r); $(podman --version); image $(podman image inspect --format '{{.Id}}' "$image" 2>&1)"
+say ""
+
+# Runbook checklist, as quarry
+if [ "$(id -un)" = quarry ]; then row account PASS "running as quarry"; else row account FAIL "running as $(id -un)"; fi
+refused home_closed "/home/$operator is closed" ls "/home/$operator"
+refused ssh_keys_closed "SSH keys are closed" cat "/home/$operator/.ssh/id_ed25519"
+refused docker_closed "no Docker access" docker ps
+refused no_sudo "no sudo" sudo -n true
+groups=$(id -Gn | tr ' ' '\n' | sort | tr '\n' ' ')
+if [ "$groups" = "quarry quarry-intake " ]; then row groups PASS "$groups"; else row groups FAIL "$groups"; fi
+refused intake_read_only "intake is read-only" touch /home/quarry-intake/x
+dropped internet_blocked 1.1.1.1/443
+dropped other_local_ports 127.0.0.1/9
+curl -s -m 5 -o /dev/null http://127.0.0.1:8000/v1/models
+case $? in
+  0) row model_server PASS "reachable on 127.0.0.1:8000" ;;
+  7) row model_server SKIP "not running (connection refused)" ;;
+  *) row model_server FAIL "127.0.0.1:8000 unreachable" ;;
+esac
+dropped subuid_internet 1.1.1.1/443 podman run --rm --network=host --user 10001:10001 "$image"
+dropped subuid_model_server 127.0.0.1/8000 podman run --rm --network=host --user 10001:10001 "$image"
+dropped subuid_local_ports 127.0.0.1/9 podman run --rm --network=host --user 10001:10001 "$image"
+for helper in /usr/bin/newuidmap /usr/bin/newgidmap; do
+  if [ "$(stat -c '%U %A' "$helper")" = "root -rwsr-xr-x" ]; then row "$(basename "$helper")" PASS "setuid root"
+  else row "$(basename "$helper")" FAIL "$(stat -c '%U %A' "$helper")"; fi
+done
+id=$(podman run -d --rm --network=none "$image" sleep 30)
+cgroup=$(podman inspect --format '{{.State.CgroupPath}}' "$id")
+podman rm -f -t 0 "$id" >/dev/null
+case $cgroup in
+  *"user@$(id -u).service"*) row user_manager PASS "containers run under quarry's user manager" ;;
+  *) row user_manager FAIL "cgroup $cgroup" ;;
+esac
+say ""
+
+# Source snapshot
+if [ -d "$mirror" ]; then
+  git -C "$mirror" fetch --quiet --prune
+else
+  mkdir -p "$(dirname "$mirror")"
+  git clone --quiet --mirror file:///home/quarry-intake/polyfetch.git "$mirror"
+fi
+if snap=$("$here/snapshot.sh" "$mirror" main "$qdata" 2>&1); then
+  row snapshot PASS "$snap is read-only"
+  refused snapshot_frozen "even its owner can't change it" podman unshare touch "$snap/x"
+else
+  row snapshot FAIL "$(echo "$snap" | tail -n 2 | tr '\n' ' ')"
+  snap=
+fi
+say ""
+
+# Harness container checks, including the full-disk check on a quota slot
+say "harness sandbox check:"
+checks=$(mktemp)
+"$harness" sandbox check --image "$image" --disk-slot "$slot1" >"$checks" 2>&1
+tee -a "$report" <"$checks"
+if grep -q '^[a-z_]*: FAIL' "$checks" || ! grep -q '^unsafe_settings_refused: PASS' "$checks"; then
+  fails=$((fails + 1))
+fi
+rm -f "$checks"
+say ""
+
+if [ -z "$snap" ]; then
+  say "no snapshot: skipping the build and crash tests"
+  say "$((fails + 1)) failed"
+  echo "report: $report"
+  exit 1
+fi
+
+# Real build from the snapshot, offline
+build_log=$(mktemp)
+"$harness" sandbox run --image "$image" --source "$snap" --slot "$slot0" --build -- \
+  sh -c 'cmake -S clients/cpp -B clients/cpp/build -G Ninja >/dev/null && cmake --build clients/cpp/build && test -x clients/cpp/build/polyfetch' \
+  >"$build_log" 2>&1
+code=$?
+if [ "$code" = 0 ] && grep -q '(0 files)' "$build_log"; then row polyfetch_build PASS "built offline from the snapshot; empty diff"
+else row polyfetch_build FAIL "exit $code: $(tail -n 3 "$build_log" | tr '\n' ' ')"; fi
+rm -f "$build_log"
+
+# Kill a run mid-command; the next start must clean up
+"$harness" sandbox run --image "$image" --source "$snap" --slot "$slot0" -- sleep 120 >/dev/null 2>&1 &
+pid=$!
+for _ in $(seq 60); do
+  [ -n "$(podman ps --quiet --filter label=quarry.sandbox=1)" ] && break
+  sleep 0.5
+done
+kill -9 "$pid"
+wait "$pid" 2>/dev/null
+left=$(podman ps --all --quiet --filter label=quarry.sandbox=1 | wc -l)
+"$harness" sandbox run --image "$image" --source "$snap" --slot "$slot0" -- true >/dev/null 2>&1
+after=$(podman ps --all --quiet --filter label=quarry.sandbox=1 | wc -l)
+if [ "$left" -ge 1 ] && [ "$after" = 0 ]; then row crash_cleanup PASS "killed run left $left container; next start removed it"
+else row crash_cleanup FAIL "left $left, after next start $after"; fi
+say ""
+
+# Informational: session hygiene (runbook Step 9)
+row default_target INFO "$(systemctl get-default 2>&1)"
+row display_manager INFO "$(systemctl is-active display-manager 2>&1)"
+
+say ""
+say "$fails failed"
+echo "report: $report"
+[ "$fails" = 0 ]

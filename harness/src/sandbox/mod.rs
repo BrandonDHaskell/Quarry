@@ -37,10 +37,13 @@ const RUN_LABEL: &str = "quarry.run";
 /// Folders in a slot that hold the writable layer and the diff's working
 /// files. They belong to the agent's sub-UID.
 const LAYERS: [&str; 4] = ["upper", "work", "work-diff", "git"];
+/// Also removed when a slot is emptied: conmon's memory-kill marker.
+const OOM_MARKER: &str = "oom";
 /// Processes in an idle container: the init and `sleep infinity`.
 const IDLE_PROCESSES: usize = 2;
-/// Printed by the C library when a write fails with `ENOSPC`.
-const NO_SPACE: &str = "No space left on device";
+/// Printed by the C library when a write fails with `ENOSPC`, or with
+/// `EDQUOT`, which a btrfs quota limit returns.
+const NO_SPACE: [&str; 2] = ["No space left on device", "Disk quota exceeded"];
 const PROBE_TIME: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -325,7 +328,7 @@ impl Sandbox {
 
         let slot = Slot::acquire(&config.slot)?;
         let mut sandbox = Self {
-            podman,
+            podman: podman.in_dir(&slot.dir),
             source: source_text,
             name: format!("quarry-{run_id}"),
             run_id: run_id.to_owned(),
@@ -461,7 +464,7 @@ impl Sandbox {
         let output = done.output.text();
         let disk_full = exit_code != Some(0)
             && !done.timed_out
-            && (output.contains(NO_SPACE) || !self.space_left()?);
+            && (NO_SPACE.iter().any(|m| output.contains(m)) || !self.space_left()?);
         let outcome = Outcome {
             exit_code,
             output_bytes: done.output.total(),
@@ -611,12 +614,8 @@ impl Sandbox {
             return Err("stop the sandbox first".to_owned());
         }
         let slot = podman::mount_path(&self.slot.dir)?;
-        let mut args = restricted_args(
-            &self.config,
-            &format!("{}-helper", self.name),
-            &self.run_id,
-            slot,
-        );
+        let helper_name = format!("{}-helper", self.name);
+        let mut args = restricted_args(&self.config, &helper_name, &self.run_id, slot);
         args.splice(1..1, ["--rm".to_owned(), "--workdir=/".to_owned()]);
         args.push(format!("--volume={}:/a:ro", self.source));
         args.push(format!(
@@ -634,12 +633,15 @@ impl Sandbox {
             &["work-diff", "git"],
             self.config.uid,
         )?;
+        let podman = &self.podman;
         capture::run(
-            self.podman.command(&args),
+            podman.command(&args),
             self.config.limits.build_time,
             output,
             0,
-            || {},
+            // Killing `podman run` would leave the container running. If
+            // this fails too, removal finds it by its slot label.
+            || drop(podman.call(["rm", "--force", "--time=0", &helper_name])),
         )
         .map_err(|e| format!("cannot run podman: {e}"))
     }
@@ -899,6 +901,7 @@ fn clear_layers(podman: &Podman, slot: &Path) -> Result<(), String> {
         "--".to_owned(),
     ];
     args.extend(layer_paths(slot, &LAYERS));
+    args.extend(layer_paths(slot, &[OOM_MARKER]));
     podman.call(args).map(drop)
 }
 

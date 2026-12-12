@@ -1,0 +1,47 @@
+# DRAFT for Stage 3: not installed in Stage 2. The harness's system unit
+# from the isolation runbook (Step 7), without the proxy lines, because quarry
+# has no internet access. Replace QUARRY_UID with `id -u quarry` and QDATA
+# with quarry's btrfs folder. Stage 3 decides ExecStart and installs it as
+# /etc/systemd/system/quarry-harness.service.
+
+[Unit]
+Description=Quarry harness
+After=network-online.target user@QUARRY_UID.service quarry-egress.service
+Wants=network-online.target
+Requires=quarry-egress.service
+
+[Service]
+User=quarry
+Group=quarry
+Slice=quarry.slice
+WorkingDirectory=/home/quarry
+ExecStart=/home/quarry/bin/harness serve
+Environment=XDG_RUNTIME_DIR=/run/user/QUARRY_UID
+# So rootless Podman places containers under quarry's user manager.
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/QUARRY_UID/bus
+
+# Filesystem
+ProtectHome=tmpfs
+BindPaths=/home/quarry
+BindReadOnlyPaths=/home/quarry-intake
+BindPaths=/home/quarry-export
+ProtectSystem=strict
+ReadWritePaths=/home/quarry /home/quarry-export /run/user/QUARRY_UID QDATA
+PrivateTmp=yes
+ProtectProc=invisible
+
+# Kernel and privileges. NoNewPrivileges, ProtectControlGroups, PrivateUsers
+# and an empty CapabilityBoundingSet are left out because each breaks
+# rootless Podman (runbook Step 7).
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictRealtime=yes
+LockPersonality=yes
+UMask=0077
+
+# No credentials: the trial host stores no keys (runbook Step 6).
+
+[Install]
+WantedBy=multi-user.target

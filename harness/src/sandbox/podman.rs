@@ -30,6 +30,7 @@ const CALL_OUTPUT: usize = 1024 * 1024;
 pub struct Podman {
     program: PathBuf,
     env: Vec<(OsString, OsString)>,
+    dir: Option<PathBuf>,
 }
 
 impl Podman {
@@ -45,7 +46,20 @@ impl Podman {
             .iter()
             .filter_map(|name| std::env::var_os(name).map(|v| (OsString::from(name), v)))
             .collect();
-        Ok(Self { program, env })
+        Ok(Self {
+            program,
+            env,
+            dir: None,
+        })
+    }
+
+    /// The same, run from `dir`. Podman's monitor (conmon 2.1) writes an
+    /// `oom` file into its working folder after a memory kill.
+    pub fn in_dir(&self, dir: &Path) -> Self {
+        Self {
+            dir: Some(dir.to_owned()),
+            ..self.clone()
+        }
     }
 
     /// A `podman` command with its trimmed environment.
@@ -59,6 +73,9 @@ impl Podman {
             .env_clear()
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .args(args);
+        if let Some(dir) = &self.dir {
+            command.current_dir(dir);
+        }
         command
     }
 
@@ -133,6 +150,7 @@ mod tests {
         let podman = Podman {
             program: PathBuf::from("/usr/bin/podman"),
             env: vec![(OsString::from("HOME"), OsString::from("/home/x"))],
+            dir: None,
         };
         let command = podman.command(["ps"]);
         let envs: Vec<_> = command.get_envs().collect();

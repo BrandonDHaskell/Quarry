@@ -72,7 +72,7 @@ Anything not listed here should follow the design doc and the [isolation runbook
 | LibreOffice comes before KDE for the first large project | KDE comes first | The maintainer chose this; the benchmark still starts with KDE |
 | The first experiment skips `L1` to `L3` and OpenHands | They're built before the first experiment | It doesn't need them |
 | A small chance test comes before the go or no-go decision | All null calibration comes after it | The decision depends on it |
-| `quarry` gets no internet access, and its containers' host users get no local access either | `quarry` can use a proxy, and both can use local services | It's safer, and nothing needs the access yet |
+| `quarry` gets no internet access and reaches only the model server's port on loopback; its containers' host users get no network access at all | `quarry` can use a proxy, and both can use any local service | It's safer, and nothing needs the access yet |
 | Stage 3 runs one task per service start | One long-running service | Simpler while there's one agent; Stage 4 adds the queue |
 | Results are exported as a patch file and report | Results are exported as a Git branch | The maintainer reads the patch before any Git command uses it |
 | The model server has no network at all | It runs on Docker's normal network | It runs code shipped with the model |

@@ -69,7 +69,7 @@ Work in this order.
 - [x] Log each start, command, result, limit reached and removal in the Stage 1 event log.
 
 **4. Images and source**
-- [ ] Write a container build file for `polyfetch`: compiler, CMake, Ninja, libcurl, Git and ripgrep, with the base image pinned. Ask before downloading anything.
+- [x] Write a container build file for `polyfetch`: compiler, CMake, Ninja, libcurl, Git and ripgrep, with the base image pinned. Ask before downloading anything.
 - [ ] Write commands for copying the image to `quarry` as a file through the intake folder, and checking it's the same image.
 - [ ] Write commands for turning a Git commit into a read-only snapshot, without its history.
 
@@ -165,3 +165,15 @@ Also:
   - Running out of memory kills the command but not the container, and Podman doesn't report it. Read the container's memory event count instead.
   - A container limited to 2 CPUs still sees all 32, so builds must be told how many jobs to run.
   - The harness can't read every file an agent creates, which is another reason to make the diff inside a container.
+- **Detailed plan approved** on December 11, 2026, with three decisions: keep the first and last 32 KB of each command's output; `quarry` may reach only the model server's port on loopback (the overview lists this difference from the runbook); and Claude may run the container tests repeatedly under the maintainer's account. The maintainer also approved downloading Debian packages for the `polyfetch` image.
+- **Image:** `localhost/quarry-polyfetch:1` (g++ 14.2, CMake 3.31, Ninja 1.12, Git 2.47, ripgrep 14.1). The base image is pinned by digest, but packages are whatever Debian trixie had at build time; their versions are saved in the image. Pinning them through Debian's snapshot archive can wait for the benchmark.
+- **`/tmp` and the home folder** are separate 1 GB tmpfs mounts, both counted as memory. With `--read-only-tmpfs=false`, Podman adds no other writable folders apart from `/dev/shm` (64 MB).
+- **Host details Podman would leak:** it copies the host's `/etc/resolv.conf` into the container, so an empty file is mounted over it. It sets `HOSTNAME`, which is `sandbox` and now in our list.
+- **Memory kills, December 11, 2026:** the kernel sometimes kills the container's init instead of the command, which stops the container. The harness then reads Podman's `OOMKilled` flag and starts the container again; the edits survive because the layer is on disk.
+- **Diff limits:** Git doesn't record empty folders, so a folder whose only contents are excluded build output disappears. A folder named `.git` inside the source, and its contents, aren't saved; a nested repository is saved as a submodule entry, without its files. `.gitignore` files in the source are ignored, so nothing an agent writes can hide from the diff.
+- **Git's working files for the diff** live in the slot, on disk, rather than in `/tmp`: committing the original copies every file, which for LibreOffice is far more than 1 GB. That disk use counts against the slot's quota.
+- **Full disk:** a btrfs quota limit probably fails writes with "Disk quota exceeded" (`EDQUOT`), not the runbook's "No space left on device". The harness accepts either, and its probe write catches both. The verification run as `quarry` will confirm which.
+- **Slot locks** wait up to a second: in the test suite, a process another thread was starting held a copy of a slot's lock file for a moment and made a slot look busy.
+- **Snapshots** check out the commit through a temporary Git index, not `git archive`, which leaves out files marked `export-ignore`. Submodules aren't included.
+- **Verification as `quarry`** needs the maintainer in `quarry-review` to read the report; the account isn't in it yet (runbook Step 1).
+- **Podman's `oom` file:** after a memory kill, Podman's monitor (conmon 2.1.12) writes an empty `oom` file into the folder `podman exec` was started from. The harness runs Podman from the slot folder, so the file lands there and is removed with the layers.
