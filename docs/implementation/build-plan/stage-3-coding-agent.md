@@ -104,9 +104,11 @@ Its C++ client has no tests, and its rules allow no dependency except libcurl. S
 - [x] A scripted task runs correctly through the service.
 - [ ] The maintainer has closed the desktop, IDE and Claude sessions on the machine, has no forwarded SSH agent, and starts the run over SSH (runbook Step 9).
 
+**How the gate is run** (approved December 12, 2026): a release tagged from the merged `main`, then `quarry-verify` and the known-fix replay again with that exact release; the model server in trial mode; the real task staged without its fix or notes; then, over SSH from another machine with no forwarded agent, the desktop stopped (`systemctl isolate multi-user.target`, which also ends IDE and Claude sessions) and the operator's lingering turned off for the attempts.
+
 ## 6. Let Qwen try
 
-- [ ] Run up to three separate attempts, each from a clean start.
+- [ ] Run up to three separate attempts, each from a clean start. Stop at the first `verified_success` the maintainer agrees is a real fix.
 - [ ] The maintainer reads each diff before anyone builds it outside the sandbox. A C++ build can run code from the diff.
 - [ ] Record what went wrong in failed attempts, even if a later one succeeds.
 
