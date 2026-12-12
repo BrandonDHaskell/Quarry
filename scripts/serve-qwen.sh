@@ -2,7 +2,8 @@
 # Starts and stops the model server, Qwen4-35B-A3B under vLLM. It runs as the
 # system service quarry-vllm@MODE, installed by scripts/host/model-server.sh:
 # a container with no network, reached on 127.0.0.1:8000 only. Starting and
-# stopping need sudo; status doesn't.
+# stopping use sudo, which model-server.sh allows without a password; logs
+# need sudo; status doesn't.
 set -euo pipefail
 
 PORT=8000
@@ -54,7 +55,10 @@ start() {
 
 case ${1:-} in
   start) shift; start "$@" ;;
-  stop) sudo systemctl stop 'quarry-vllm@*.service' ;;
+  stop)
+    # One unit at a time, by full name: the sudo rule allows nothing broader.
+    for unit in $(running); do sudo systemctl stop "$unit"; done
+    ;;
   logs) sudo journalctl --follow --unit 'quarry-vllm@*.service' ;;
   status)
     systemctl list-units --all --no-pager 'quarry-vllm@*.service' 'quarry-vllm-proxy.*'

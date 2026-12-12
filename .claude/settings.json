@@ -20,7 +20,9 @@
       "Bash(pkexec *)",
       "Bash(machinectl *)",
       "Bash(systemd-run --uid*)",
-      "Bash(gh pr merge *)"
+      "Bash(gh pr merge *)",
+      "Bash(scripts/serve-qwen.sh start*)",
+      "Bash(scripts/serve-qwen.sh stop*)"
     ]
   }
 }

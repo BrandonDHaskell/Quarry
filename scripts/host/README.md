@@ -28,9 +28,9 @@ The maintainer's account leaves the `docker` group, which gives root access with
 | Order | Command |
 |---|---|
 | 1 | `sudo docker rm -f quarry-vllm`, if the old script's container is running |
-| 2 | `sudo scripts/host/model-server.sh install PATH/TO/models` |
+| 2 | `sudo scripts/host/model-server.sh install PATH/TO/models "$OPERATOR"` |
 | 3 | `scripts/serve-qwen.sh start`, then `sudo scripts/host/model-server.sh check` and a chat |
 | 4 | `sudo scripts/host/docker-group.sh apply "$OPERATOR"`, then reboot |
 | 5 | `sudo scripts/host/docker-group.sh check "$OPERATOR"` |
 
-`model-server.sh` installs `quarry-vllm@.service` (modes `bf16`, `fp8`, `bf16-trial`, `fp8-trial`), its start script in `/usr/local/libexec`, and `quarry-vllm-proxy.socket` and `.service`, which pass `127.0.0.1:8000` to vLLM's socket file. Nothing starts at boot. `uninstall` removes them, and `docker-group.sh undo` puts the account back in the group.
+`model-server.sh` installs `quarry-vllm@.service` (modes `bf16`, `fp8`, `bf16-trial`, `fp8-trial`), its start script in `/usr/local/libexec`, and `quarry-vllm-proxy.socket` and `.service`, which pass `127.0.0.1:8000` to vLLM's socket file, plus `/etc/sudoers.d/quarry-vllm`, which lets the operator start and stop each mode without a password and allows nothing else. Nothing starts at boot. `uninstall` removes them, and `docker-group.sh undo` puts the account back in the group.

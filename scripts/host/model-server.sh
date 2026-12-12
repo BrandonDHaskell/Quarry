@@ -5,22 +5,40 @@
 # 127.0.0.1:8000 to it.
 #
 #   sudo scripts/host/model-server.sh check
-#   sudo scripts/host/model-server.sh install MODELS_DIR
+#   sudo scripts/host/model-server.sh install MODELS_DIR OPERATOR
 #   sudo scripts/host/model-server.sh uninstall
 #
-# MODELS_DIR holds Qwen4-35B-A3B-BF16 and -FP8. Afterwards:
-#   sudo systemctl start quarry-vllm@bf16    (or fp8, bf16-trial, fp8-trial)
-#   sudo systemctl stop 'quarry-vllm@*'
+# MODELS_DIR holds Qwen4-35B-A3B-BF16 and -FP8. OPERATOR may then start and
+# stop the server without a password, and nothing else: install writes
+# /etc/sudoers.d/quarry-vllm, listing each command in full, because a sudoers
+# wildcard also matches extra arguments (other units). Afterwards:
+#   sudo systemctl start quarry-vllm@bf16.service    (or fp8, bf16-trial, fp8-trial)
+#   sudo systemctl stop quarry-vllm@bf16.service
 # or scripts/serve-qwen.sh, which calls these. Nothing starts at boot.
 set -euo pipefail
 
-action=${1:?usage: model-server.sh check|install MODELS_DIR|uninstall}
+action=${1:?usage: model-server.sh check|install MODELS_DIR OPERATOR|uninstall}
 [ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
 here=$(dirname "$(readlink -f "$0")")/model-server
 units=(quarry-vllm@.service quarry-vllm-proxy.socket quarry-vllm-proxy.service)
 run=/usr/local/libexec/quarry-vllm-run
 env=/etc/quarry/vllm.env
 name=quarry-vllm
+sudoers=/etc/sudoers.d/quarry-vllm
+modes=(bf16 fp8 bf16-trial fp8-trial)
+
+# One line per command; sudo matches each in full.
+write_sudoers() { # OPERATOR FILE
+  local mode verb
+  {
+    echo "# Written by Quarry's scripts/host/model-server.sh: start and stop the model server."
+    for mode in "${modes[@]}"; do
+      for verb in start stop; do
+        echo "$1 ALL=(root) NOPASSWD: /usr/bin/systemctl $verb quarry-vllm@$mode.service"
+      done
+    done
+  } >"$2"
+}
 
 running_instance() {
   systemctl list-units --plain --no-legend --state=active 'quarry-vllm@*.service' | awk '{print $1}'
@@ -38,6 +56,10 @@ check() {
   else fail "$run is missing, differs from the repo, or isn't root 755"; fi
   if [ -f "$env" ] && grep -q '^QUARRY_MODELS=/' "$env"; then pass "$env sets QUARRY_MODELS"
   else fail "$env doesn't set QUARRY_MODELS"; fi
+  if [ -f "$sudoers" ] && [ "$(stat -c '%U %a' "$sudoers")" = "root 440" ] && visudo -cqf "$sudoers" \
+    && ! grep -v '^#' "$sudoers" | grep -qvE '^[a-z_][a-z0-9_-]* ALL=\(root\) NOPASSWD: /usr/bin/systemctl (start|stop) quarry-vllm@(bf16|fp8)(-trial)?\.service$'
+  then pass "$sudoers is valid and allows only starting and stopping the model server"
+  else fail "$sudoers is missing, invalid, or allows more"; fi
   if [ -z "$(systemctl list-unit-files --state=enabled --no-legend 'quarry-vllm*')" ]; then pass "nothing starts at boot"
   else fail "a model server unit is enabled at boot"; fi
 
@@ -69,7 +91,9 @@ check() {
 case $action in
   check) check ;;
   install)
-    models=${2:?usage: model-server.sh install MODELS_DIR}
+    models=${2:?usage: model-server.sh install MODELS_DIR OPERATOR}
+    operator=${3:?usage: model-server.sh install MODELS_DIR OPERATOR}
+    id "$operator" >/dev/null
     models=$(readlink -f "$models")
     [ -f "$models/Qwen4-35B-A3B-BF16/config.json" ] || { echo "no BF16 model in $models" >&2; exit 1; }
     # The old script's container publishes port 8000, which the socket needs.
@@ -84,15 +108,21 @@ case $action in
     done
     printf 'QUARRY_MODELS=%s\nQUARRY_VLLM_CPUS=0-3,16-19\n' "$models" >"$env"
     chmod 644 "$env"
+    # Checked before it goes in place: a broken sudoers file can lock out sudo.
+    staged=$(mktemp)
+    write_sudoers "$operator" "$staged"
+    visudo -cqf "$staged" || { rm -f "$staged"; echo "the sudoers rule failed visudo; nothing written" >&2; exit 1; }
+    install -m 440 -o root -g root "$staged" "$sudoers"
+    rm -f "$staged"
     systemctl daemon-reload
     check || true
     ;;
   uninstall)
     systemctl stop 'quarry-vllm@*.service' quarry-vllm-proxy.socket quarry-vllm-proxy.service 2>/dev/null || true
     for unit in "${units[@]}"; do rm -f "/etc/systemd/system/$unit"; done
-    rm -f "$run" "$env"
+    rm -f "$run" "$env" "$sudoers"
     systemctl daemon-reload
     echo "removed; the quarry-vllm-cache Docker volume is kept"
     ;;
-  *) echo "usage: model-server.sh check|install MODELS_DIR|uninstall" >&2; exit 1 ;;
+  *) echo "usage: model-server.sh check|install MODELS_DIR OPERATOR|uninstall" >&2; exit 1 ;;
 esac

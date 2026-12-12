@@ -15,10 +15,10 @@ You need Docker with the NVIDIA Container Toolkit, a GPU with 96 GB of memory (`
 The model server runs as a system service, so using it doesn't need the `docker` group. Its container has no network; a small proxy makes it reachable on `127.0.0.1:8000` only. Install it once, with the folder that holds the weights:
 
 ```bash
-sudo scripts/host/model-server.sh install ~/models
+sudo scripts/host/model-server.sh install ~/models "$USER"
 ```
 
-Then start it. Starting and stopping use `sudo`:
+Then start it. Starting and stopping use `sudo`, which the install allows without a password for these commands only:
 
 ```bash
 scripts/serve-qwen.sh start           # BF16, longest context that fits; waits until ready
