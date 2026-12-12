@@ -86,12 +86,15 @@ esac
 say ""
 
 # Source snapshot
-# The intake repo belongs to the maintainer, so Git needs to be told it's safe.
+# The intake repo belongs to the maintainer, so Git refuses to serve it unless
+# told it's safe. Git drops "git -c" settings for the process that serves a
+# local repo, so the setting goes in that process's own command.
+upload_pack="git -c safe.directory=$intake_repo upload-pack"
 if [ -d "$mirror" ]; then
-  git -c "safe.directory=$intake_repo" -C "$mirror" fetch --quiet --prune
+  git -C "$mirror" fetch --quiet --prune --upload-pack "$upload_pack"
 else
   mkdir -p "$(dirname "$mirror")"
-  git -c "safe.directory=$intake_repo" clone --quiet --mirror "file://$intake_repo" "$mirror"
+  git clone --quiet --mirror --upload-pack "$upload_pack" "file://$intake_repo" "$mirror"
 fi
 if snap=$("$here/snapshot.sh" "$mirror" main "$qdata" 2>&1); then
   row snapshot PASS "$snap is read-only"
@@ -106,7 +109,7 @@ say ""
 # Each line appears as its check ends; the whole run takes about a minute.
 say "harness sandbox check:"
 checks=$(mktemp)
-"$harness" sandbox check --image "$image" --disk-slot "$disk_test" 2>&1 | tee "$checks" >>"$report"
+"$harness" sandbox check --image "$image" --disk-slot "$disk_test" 2>&1 | tee -a "$report" "$checks"
 if grep -q '^[a-z_]*: FAIL' "$checks" || ! grep -q '^unsafe_settings_refused: PASS' "$checks"; then
   fails=$((fails + 1))
 fi
