@@ -111,6 +111,9 @@ fn setup(image: &str, script: Vec<Scripted>, flaky: bool) -> Setup {
     for dir in [&source, &source.join("src"), &source.join("tests")] {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
     }
+    for (name, _) in SOURCE {
+        fs::set_permissions(source.join(name), fs::Permissions::from_mode(0o644)).unwrap();
+    }
     let podman = Podman::find().unwrap();
     podman
         .call([

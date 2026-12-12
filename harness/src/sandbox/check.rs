@@ -112,6 +112,9 @@ impl Fixture {
             let path = source.join(path);
             fs::create_dir_all(path.parent().expect("fixture paths have parents")).map_err(io)?;
             fs::write(&path, text).map_err(io)?;
+            // Set, not left to the umask: after the change of owner, the
+            // harness reads these as "other" (a service runs with 0027).
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).map_err(io)?;
         }
         // Readable by the container's user after the change of owner.
         for dir in [&source, &source.join("src"), &source.join("tests")] {

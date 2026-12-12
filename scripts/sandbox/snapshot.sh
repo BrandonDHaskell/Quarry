@@ -11,6 +11,9 @@
 # Deleting needs the user_subvol_rm_allowed mount option. A build folder left
 # by a failed attempt is deleted and made again.
 set -euo pipefail
+# Readable folders and files: after the change of owner, the harness (as
+# quarry) looks inside as "other". A service's umask (0027) would close them.
+umask 022
 
 die() { echo "snapshot.sh: $*" >&2; exit 1; }
 
@@ -39,8 +42,13 @@ snap=$qdata/snap/$sha
 
 if [ -e "$snap" ]; then
   [ "$(btrfs property get -ts "$snap" ro)" = ro=true ] || die "$snap exists but isn't read-only"
-  echo "$snap"
-  exit 0
+  # One made under a closed umask can't be fixed in place; make it again.
+  if [ -z "$(as_owner find "$snap" ! -type l ! -perm -o+r -print -quit)" ]; then
+    echo "$snap"
+    exit 0
+  fi
+  as_owner btrfs property set -ts "$snap" ro false
+  as_owner btrfs subvolume delete "$snap" >/dev/null
 fi
 mkdir -p "$qdata/build" "$qdata/snap"
 # A build folder can only be left from an attempt that failed part way.

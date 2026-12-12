@@ -40,7 +40,9 @@ ProtectProc=invisible
 # Kernel and privileges. NoNewPrivileges, ProtectControlGroups, PrivateUsers
 # and an empty CapabilityBoundingSet are left out because each breaks
 # rootless Podman (runbook Step 7); containers drop every capability.
-ProtectKernelTunables=yes
+# ProtectKernelTunables breaks it too: crun writes ping_group_range in each
+# container's own network namespace, through /proc/sys. quarry isn't root,
+# so it can change only its own namespaces' settings anyway.
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectClock=yes

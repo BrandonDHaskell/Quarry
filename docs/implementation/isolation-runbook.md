@@ -313,7 +313,6 @@ PrivateTmp=yes
 ProtectProc=invisible
 
 # Kernel and privileges
-ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectClock=yes
@@ -328,7 +327,7 @@ WantedBy=multi-user.target
 
 Replace `QUARRY_UID` with `id -u quarry`, `QDATA` with its path, and `PROXY_HOST:PROXY_PORT` with your proxy; with no proxy, delete both proxy `Environment=` lines. `ExecStart` assumes the Rust harness is built in `/home/quarry/harness`; adjust to your checkout. The unit loads no credentials (Step 6).
 
-Four settings are deliberately absent, because each breaks rootless Podman:
+Five settings are deliberately absent, because each breaks rootless Podman:
 
 | Left out | Why |
 | --- | --- |
@@ -336,6 +335,7 @@ Four settings are deliberately absent, because each breaks rootless Podman:
 | `ProtectControlGroups=yes` | crun writes limits into the delegated cgroup tree. |
 | `PrivateUsers=yes` | Podman creates its own user namespace; nesting under a private one hides the sub-UID ranges. |
 | Empty `CapabilityBoundingSet=` | Same reason as `NoNewPrivileges=`: setuid `newuidmap` needs `CAP_SETUID` and `CAP_SETGID` inside the unit's bounding set. Containers still run with `--cap-drop=ALL`. |
+| `ProtectKernelTunables=yes` | It makes `/proc/sys` read-only, and crun writes `ping_group_range` there for each container's own network namespace, so no container starts. `quarry` isn't root, so it can change only its own namespaces' settings. |
 
 Add them back for any Quarry unit that does not start containers (scoring prep, downloads).
 
