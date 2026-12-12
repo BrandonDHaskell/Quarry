@@ -2,7 +2,7 @@
 
 Five questions about `polyfetch`, each asked twice with `--root` set to the `polyfetch` folder. They concern the C++ client (`clients/cpp`), Quarry's first target. Qwen must not see this file.
 
-**Status:** draft, waiting for the maintainer's approval. Don't change a question after Qwen has seen it.
+**Status:** approved by the maintainer on 2026-12-11. Don't change a question after Qwen has seen it.
 
 ## Grading
 
