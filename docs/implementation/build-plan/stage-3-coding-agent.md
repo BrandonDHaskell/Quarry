@@ -88,11 +88,11 @@ Its C++ client has no tests, and its rules allow no dependency except libcurl. S
 
 ## 4. Set up the service
 
-- [ ] Finish the runbook's locked-down system service, so nobody logs in as `quarry`. One start runs one named task, then exits.
-- [ ] First prove that containers start and limits work from inside the service. The design lists this as unconfirmed.
-- [ ] Take the task file and source from the intake folder. Put the diff, report and log in the export folder, where `quarry` writes and the maintainer can only read.
-- [ ] Refuse to run on the Quarry repo itself.
-- [ ] Write commands for the maintainer to install a tagged build, start a task, watch it, stop it and remove everything.
+- [x] Finish the runbook's locked-down system service, so nobody logs in as `quarry`. One start runs one named task, then exits.
+- [x] First prove that containers start and limits work from inside the service. The design lists this as unconfirmed.
+- [x] Take the task file and source from the intake folder. Put the diff, report and log in the export folder, where `quarry` writes and the maintainer can only read.
+- [x] Refuse to run on the Quarry repo itself.
+- [x] Write commands for the maintainer to install a tagged build, start a task, watch it, stop it and remove everything.
 - [ ] Confirm that stopping the service stops its containers.
 
 ## 5. Safety gate
@@ -100,8 +100,8 @@ Its C++ client has no tests, and its rules allow no dependency except libcurl. S
 **Every item must pass before Qwen runs any code.**
 
 - [x] The Docker fix is done.
-- [ ] Every check in the runbook's verification checklist passes, including the service checks, apart from those for a proxy, the transfer account or baseline agents.
-- [ ] A scripted task runs correctly through the service.
+- [x] Every check in the runbook's verification checklist passes, including the service checks, apart from those for a proxy, the transfer account or baseline agents.
+- [x] A scripted task runs correctly through the service.
 - [ ] The maintainer has closed the desktop, IDE and Claude sessions on the machine, has no forwarded SSH agent, and starts the run over SSH (runbook Step 9).
 
 ## 6. Let Qwen try
@@ -170,3 +170,5 @@ If all three attempts fail, stop and review the logs with the maintainer before 
   - **Third install, December 12, 2026:** containers still failed the same way, and the checks' `podman unshare` couldn't see their files in `/tmp`. Rootless Podman keeps one "pause" process per user, and every `podman` command joins its namespaces. `quarry`'s was started by the first service run after the reboot, which still had `ProtectKernelTunables`, and it outlived that run, so every later run joined its read-only `/proc/sys` and its private `/tmp`. Each service now ends any pause process when it starts and when it stops (`podman-fresh.sh`, checked first that it names `quarry`'s own `catatonit` or `podman`), so none carries one run's namespaces into the next. Tested on the maintainer's own pause process. `verify.sh` also took `snapshot.sh`'s warnings as part of the snapshot's path; only standard output is the path now.
   - **Fourth install, December 12, 2026:** with fresh pause processes, crun failed to mount `/proc`. `probe-service.sh` started a container running only `true` as `quarry` under all the services' settings and with each left out: only leaving out `ProtectKernelLogs` let it start. That setting covers `/proc/kmsg`, and the kernel refuses a new `/proc` in a user namespace while part of the existing one is covered. It's dropped and listed in the runbook. `quarry` still can't read the kernel log, because `kernel.dmesg_restrict` is 1 on this host (checked), and `verify.sh` now checks that as `quarry` (`kernel_log_closed`, `journal_closed`). Leaving out `BindPaths` also failed, as expected: without it there's no runtime folder for Podman. `podman-fresh.sh` had also stopped a service when `pause.pid` named a process that had already ended; it now ignores that.
 - **Wording:** the maintainer asked that nothing be called harmless: in security work anything could be a risk. Scripts and documents now say what a command does and can reach.
+  - **Fifth install, December 12, 2026 (tag `stage3-service-5`):** `probe-service.sh` passed with all the services' settings. `quarry-verify` passed with 0 failures inside the service: the account and network rows, the new kernel log and journal rows, the service rows (other homes absent, other users' processes hidden, exports readable by the maintainer), all 16 sandbox checks including a full disk, a `polyfetch` build from the snapshot and a killed run's cleanup. Through `quarry-task@`, the known-fix replay gave `verified_success` and the wrong-fix replay `failed`, and both runs' log, diff and report reached `/home/quarry-export/runs` as `quarry-review`, mode 0640. `systemd-analyze security` rates the services 7.5 ("exposed"), up from 7.1 after dropping `ProtectKernelTunables` and `ProtectKernelLogs`; what those covered is checked by `verify.sh` instead.
+  - The first stop test was empty: a replay run lasts about 7 seconds, so it had ended before the containers were listed. A private stop-test task whose replay runs `sleep 100` in the sandbox repeats it.
