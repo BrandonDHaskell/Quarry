@@ -38,7 +38,7 @@ It needs no host changes.
 
 **After the first checks have run**
 - [x] Maintainer: protect `main` on GitHub. Require a PR and passing checks, and block force pushes and deletion. Don't require an approving review.
-- [ ] Maintainer: turn on Dependabot alerts.
+- [x] Maintainer: turn on Dependabot alerts.
 - [x] Update local `main`.
 - [x] With approval, delete the merged branches, locally and on GitHub.
 
@@ -69,3 +69,4 @@ Tools for Qwen, containers, host changes, and the Docker fix.
 - **Protection is a ruleset, not classic branch protection.** The ruleset `main` covers the default branch: a PR is required with no approving reviews, the `rust` and `scripts-and-docs` checks from GitHub Actions must pass, and force pushes and deletion are blocked.
 - **Admin bypass, kept on purpose:** the maintainer is the only person on the repo and chose to let admins bypass the ruleset on PRs. It doesn't allow direct pushes to `main`. Reviews aren't the reason to need it, since none are required; it allows deliberately merging past failing checks. The "Done when" check above was reworded to match.
 - **Test PR #3:** `rust` failed on the deliberate formatting error, `scripts-and-docs` passed, and GitHub reported the PR as blocked. It was closed and its branch deleted.
+- **Dependabot alerts** were turned on through the GitHub API with the maintainer's approval, and showed no open alerts. Automatic security-update PRs stay off.
