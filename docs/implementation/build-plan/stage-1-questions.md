@@ -10,7 +10,7 @@ An answer is **correct** when it states every required point and nothing that co
 
 **Evidence** is checked separately: each correct answer must cite files and line numbers that show its points. Line numbers are from `polyfetch` as it is now; if `polyfetch` changes before the runs, check them again.
 
-`polyfetch` also has folders Git ignores (`clients/cpp/build/`, `results/`, `clients/typescript/node_modules/`). `search` skips them, because ripgrep follows `.gitignore`, but `view_file` can open them if Qwen asks for one by path. An answer that relies on them is graded the same way.
+`polyfetch` also has folders Git ignores (`clients/cpp/build/`, `results/`, `clients/typescript/node_modules/`). `search` skips them when searching text, because ripgrep follows `.gitignore`, but it lists them when listing files by name, and `view_file` can open them if Qwen asks for one by path. An answer that relies on them is graded the same way.
 
 ## Questions
 

@@ -159,7 +159,7 @@ pub fn definitions() -> Value {
             "type": "function",
             "function": {
                 "name": "search",
-                "description": "Search the folder with ripgrep. Mode `text` finds lines matching a regular expression, with file and line number. Mode `files` lists files whose names match a glob such as `*.cpp`. Hidden files and files Git ignores are skipped. At most 100 results.",
+                "description": "Search the folder with ripgrep. Mode `text` finds lines matching a regular expression, with file and line number. Mode `files` lists files whose names match a glob such as `*.cpp`. Hidden files are skipped; so are files Git ignores, except in mode `files`. At most 100 results.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -419,7 +419,13 @@ impl Tools {
                 ]);
             }
             SearchMode::Files => {
-                command.arg("--files").arg(format!("--iglob={pattern}"));
+                // A glob is an override in ripgrep, so it would also list
+                // hidden files. The last matching glob wins, so this one
+                // keeps every hidden path out, whatever the pattern says.
+                command
+                    .arg("--files")
+                    .arg(format!("--iglob={pattern}"))
+                    .arg("--iglob=!.*");
             }
         }
         command.arg("--").arg(&relative);
@@ -444,12 +450,17 @@ impl Tools {
                 "no results".to_owned()
             });
         }
-        let mut out = output
+        // A second guard: no listed path may have a hidden part.
+        let lines = output
             .lines
             .iter()
             .map(|l| l.strip_prefix("./").unwrap_or(l))
-            .collect::<Vec<_>>()
-            .join("\n");
+            .filter(|l| mode == SearchMode::Text || !has_hidden_part(Path::new(l)))
+            .collect::<Vec<_>>();
+        if lines.is_empty() {
+            return Ok("no results".to_owned());
+        }
+        let mut out = lines.join("\n");
         out.push('\n');
         if output.cut {
             out.push_str(&format!(
@@ -716,6 +727,33 @@ mod tests {
             let found = tools.search(SearchMode::Text, "alpha", Some(whole));
             assert_eq!(found.as_deref(), Ok("notes.txt:1:alpha\n"), "{whole:?}");
         }
+    }
+
+    #[test]
+    fn listing_files_never_shows_hidden_paths() {
+        let (scratch, tools) = tree();
+        scratch.write("root/src/.secret.cpp", "x\n");
+        for glob in [
+            "*",
+            "**",
+            ".*",
+            "*.cpp",
+            ".git/*",
+            "**/.git/**",
+            "{.git,src}/**",
+            "[.]env",
+            "**/config",
+            "!*.txt",
+        ] {
+            let out = tools.search(SearchMode::Files, glob, None).unwrap();
+            for line in out.lines() {
+                assert!(!has_hidden_part(Path::new(line)), "{glob}: {out}");
+            }
+        }
+        let all = tools.search(SearchMode::Files, "*", None).unwrap();
+        let mut all: Vec<_> = all.lines().collect();
+        all.sort_unstable();
+        assert_eq!(all, ["notes.txt", "src/main.cpp"]);
     }
 
     #[test]
