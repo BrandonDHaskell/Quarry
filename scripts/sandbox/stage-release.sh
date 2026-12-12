@@ -6,9 +6,9 @@
 #   scripts/sandbox/stage-release.sh TAG POLYFETCH_REPO
 #
 # Builds the harness from TAG in a clean Git worktree (so local changes never
-# reach quarry), then replaces /home/quarry-intake/release with the binary,
-# run-task.sh, snapshot.sh, load-image.sh and verify.sh from that tag, the
-# image archive and its ID, and release.txt naming the tag and commit. It
+# reach quarry), then replaces /home/quarry-intake/release with the binary and
+# the scripts from that tag, the image archive and its ID, and release.txt
+# naming the tag and commit. It
 # also pushes POLYFETCH_REPO's HEAD to a new intake repo,
 # /home/quarry-intake/polyfetch.git.
 set -euo pipefail
@@ -43,7 +43,7 @@ CARGO_TARGET_DIR=$work/target "$cargo" build --quiet --release --locked \
 rm -rf "$dest"
 mkdir -p "$dest/images"
 install -m 0750 "$work/target/release/harness" "$dest/harness"
-for script in run-task.sh snapshot.sh load-image.sh verify.sh; do
+for script in run-task.sh snapshot.sh load-image.sh verify.sh podman-fresh.sh after-run.sh; do
   install -m 0750 "$work/src/scripts/sandbox/$script" "$dest/$script"
 done
 podman save --quiet --format oci-archive --output "$dest/images/$name.tar" "$image"

@@ -114,13 +114,16 @@ else
   mkdir -p "$(dirname "$mirror")"
   git clone --quiet --mirror --upload-pack "$upload_pack" "file://$intake_repo" "$mirror"
 fi
-if snap=$("$here/snapshot.sh" "$mirror" main "$qdata" 2>&1); then
+# Only standard output is the path; messages go to a separate file.
+snap_errors=$(mktemp)
+if snap=$("$here/snapshot.sh" "$mirror" main "$qdata" 2>"$snap_errors"); then
   row snapshot PASS "$snap is read-only"
   refused snapshot_frozen "even its owner can't change it" podman unshare touch "$snap/x"
 else
-  row snapshot FAIL "$(echo "$snap" | tail -n 2 | tr '\n' ' ')"
+  row snapshot FAIL "$(tail -n 2 "$snap_errors" | tr '\n' ' ')"
   snap=
 fi
+rm -f "$snap_errors"
 say ""
 
 # Harness container checks, including the full-disk check on the 1G slot.

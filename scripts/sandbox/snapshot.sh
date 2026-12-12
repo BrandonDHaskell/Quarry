@@ -41,7 +41,7 @@ build=$qdata/build/$sha
 snap=$qdata/snap/$sha
 
 if [ -e "$snap" ]; then
-  [ "$(btrfs property get -ts "$snap" ro)" = ro=true ] || die "$snap exists but isn't read-only"
+  [ "$(btrfs property get -ts "$snap" ro 2>/dev/null)" = ro=true ] || die "$snap exists but isn't read-only"
   # One made under a closed umask can't be fixed in place; make it again.
   if [ -z "$(as_owner find "$snap" ! -type l ! -perm -o+r -print -quit)" ]; then
     echo "$snap"
@@ -66,5 +66,5 @@ as_owner chown -R 10001:10001 "$build"
 as_owner btrfs subvolume snapshot -r "$build" "$snap" >/dev/null
 as_owner btrfs subvolume delete "$build" >/dev/null
 
-[ "$(btrfs property get -ts "$snap" ro)" = ro=true ] || die "$snap isn't read-only"
+[ "$(btrfs property get -ts "$snap" ro 2>/dev/null)" = ro=true ] || die "$snap isn't read-only"
 echo "$snap"

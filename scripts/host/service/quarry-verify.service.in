@@ -20,7 +20,12 @@ Environment=XDG_RUNTIME_DIR=/run/user/@QUARRY_UID@
 # So rootless Podman places containers under quarry's user manager.
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/@QUARRY_UID@/bus
 ExecStart=/home/quarry-intake/release/verify.sh @QDATA@
-ExecStopPost=/home/quarry-intake/release/harness sandbox clean
+# Containers belong to quarry's user manager, not this service, so stopping
+# the service leaves them: this removes every container whose run ended, and
+# ends Podman's pause process, which would otherwise carry this run's mount
+# namespace into the next.
+ExecStartPre=/home/quarry-intake/release/podman-fresh.sh
+ExecStopPost=/home/quarry-intake/release/after-run.sh
 TimeoutStopSec=90
 
 # Filesystem: other homes are hidden, the OS is read-only, and quarry may
