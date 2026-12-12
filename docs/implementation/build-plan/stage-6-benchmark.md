@@ -1,0 +1,133 @@
+# Stage 6: Benchmark
+
+**Goal:** run a fair, repeatable experiment that shows which harness choices help Qwen.
+
+**Status:** Not started
+
+**Needs:** Stage 5 finished.
+
+**Read first:** "Experimental design", "Measurement plane", "Control plane" and "Build order" in the [harness design](../harness-design.md). For each part below, also read the sections it depends on.
+
+## The first experiment
+
+The design lists more than 20 things to test. Start with one question: **which extra steps help Qwen fix bugs, when every version gets the same token budget?**
+
+The steps are planning first, writing a test, static analysis, reviewing its own work, and running tests before finishing. The experiment compares 16 combinations of them.
+
+| Wait until after the first experiment | Why |
+|---|---|
+| More detailed task descriptions (`L1` to `L3`) | They need paid Claude use and extra accounts, and the first experiment keeps the description the same |
+| OpenHands comparison | The go or no-go decision only needs mini-SWE-agent |
+| Other settings and models | One question at a time |
+| LibreOffice tasks | Builds are too slow for hundreds of trials |
+
+## Time needed
+
+Trials run one at a time, around the clock. At the design's guess of 10 minutes each:
+
+| Work | Trials | Days |
+|---|---|---|
+| Go or no-go test, on 50 tasks | About 320 | 2 to 3 |
+| First experiment, on 50 tasks | 800 | About 6 |
+
+Running only eight hours a night takes three times as long. The desktop, and chatting with Qwen, are unavailable during runs. Update these numbers once real trials have been timed.
+
+## Parts
+
+Each part gets its own document when its work begins.
+
+### 6A. Build the measuring tools
+
+*Design steps 0 to 4.*
+
+- [ ] Define the settings and log formats in Rust, with Python checking them. Both must compute the same ID for the same settings.
+- [ ] Send every model request through the metering proxy, which counts tokens and enforces the budget.
+- [ ] Record everything that could affect a result before each trial, including the model server's settings and the code shipped with the model.
+- [ ] Meet the design's rules for measured trials: steady CPU speed, reserved cores and no other agents. Also fix the GPU's speed.
+- [ ] Run one complete trial on `polyfetch`, and work out its result from the log alone.
+- [ ] Add one new agent step from start to finish. If it takes more than an afternoon, reconsider the design.
+- [ ] Choose a Python or R package that can run the planned statistics. Test it on made-up data with a known answer.
+
+**Done when:** the design's exit criteria for steps 0 to 4 pass.
+
+### 6B. Prepare the tasks
+
+*Design step 5.*
+
+- [ ] Choose two or three small KDE libraries that build quickly, test reliably offline and have plenty of fixed bugs.
+- [ ] Time a one-file rebuild and test in each. Drop any that are too slow.
+- [ ] Extend Stage 5's task command to KDE, CMake and Qt, with the design's full admission checks.
+- [ ] Collect bug descriptions without any hint of the fix.
+- [ ] Prefer recent bugs, and record each one's date, because Qwen may have seen older fixes in training.
+- [ ] Split the tasks into a practice set and a final set. Only the practice set is used for tuning.
+
+**Done when:** at least 50 final tasks and 15 practice tasks are admitted, and the known fix passes for every one.
+
+### 6C. Decide whether to continue
+
+*Design step 6, plus an early version of step 8.*
+
+- [ ] Settle the sampling temperature on practice tasks, then keep it fixed.
+- [ ] Repeat one identical trial 20 times, on each of several practice tasks, to see how much results vary by chance.
+- [ ] Measure Quarry, mini-SWE-agent and several tries per task on the final tasks.
+- [ ] Set aside tasks that are always or never solved, by a rule written beforehand. Aim for Quarry to solve 20% to 60%.
+- [ ] Work out how many trials the experiment needs, and how long that takes. Then ask the maintainer whether to run around the clock or only at night.
+
+**Go** if the room to improve is larger than the smallest effect we could detect, and the maintainer accepts the time needed. **Otherwise stop**, and change the tasks or model before building more.
+
+### 6D. Build the extra steps
+
+*The parts of design step 7 that the first experiment needs.*
+
+- [ ] Add the five optional steps, the rules for sending work back, and each step's share of the budget.
+- [ ] Test that switching each one on or off does exactly what it says.
+- [ ] Add the automatic labels for why a trial failed.
+
+**Done when:** every combination passes its tests with scripted replies.
+
+### 6E. Run the experiment
+
+*Design steps 8 and 9.*
+
+- [ ] Find a source for each figure the design marks `[ref needed]`, or stop relying on it.
+- [ ] Write down the questions, measurements and analysis before starting, and don't change them.
+- [ ] Repeat the chance test with the finished harness.
+- [ ] Add pausing between trials, with checks before resuming that nothing changed.
+- [ ] Run the experiment on the final tasks.
+- [ ] Label a sample of failures by hand, and check that the automatic labels agree (κ of at least 0.7).
+- [ ] Report what helped, what didn't and what's uncertain, including negative results.
+
+**Done when:** the analysis runs from the logs alone, and the design's criteria for steps 8 and 9 pass.
+
+### 6F. Prepare for real contributions
+
+*Design step 10. Only if the maintainer wants to contribute.*
+
+**Check the rules first,** because they're changing quickly. These come from news reports and mailing lists, not the official policies:
+
+| Project | Reported in late 2026 |
+|---|---|
+| LibreOffice | Permission is needed before using an AI model for development, its use must be disclosed, and every changed line explained. AI can't write commit messages or bug reports |
+| KDE | No settled policy found. Guidelines are being drafted, and some projects refuse AI-written code |
+
+- [ ] Read the official policy of each project, and ask its maintainers if it's unclear. If it says no, stop.
+- [ ] Add the design's checks on what may leave the sandbox.
+- [ ] Build a review page showing the bug, the change, the test results and what Qwen did.
+- [ ] Keep a record of everything submitted.
+- [ ] Follow the maintainer's own rules: disclose AI use, read and understand every line, submit only bug fixes, leave beginner tasks alone, and stay out of security reports.
+
+**Done when:** the design's exit criterion for step 10 passes, and the maintainer has approved each project.
+
+## Details to settle
+
+- Whether to run around the clock or at night. The maintainer decides in 6C, once real trials have been timed.
+- Which KDE libraries to use.
+- The remaining open questions in the design doc.
+
+## Decisions and notes
+
+- **Plan approved** by the maintainer on December 11, 2026, including the narrower first experiment.
+- **One at a time:** measured trials don't run in parallel.
+- **KDE first:** its small libraries build quickly enough for hundreds of trials. This returns to the design doc's order.
+- **Chance test moved earlier:** the go or no-go decision needs to know how much results vary.
+- **Publishing:** check the licenses of KDE's code and bug reports before releasing any tasks.

@@ -1,0 +1,139 @@
+# Stage 3: Coding agent
+
+**Goal:** Qwen fixes a real `polyfetch` bug inside the sandbox, and a separate check confirms the fix.
+
+**Status:** Not started
+
+**Needs:** Stage 2 finished.
+
+**Read first:** "Action plane", "Verification plane", "Control plane" and "Operator access" (under "Deployment and security") in the [harness design](../harness-design.md), and Steps 4, 7 and 9 of the [isolation runbook](../isolation-runbook.md).
+
+## Order of work
+
+1. Fix Docker access.
+2. Prepare the `polyfetch` task.
+3. Build the agent, testing it with scripted replies instead of Qwen.
+4. Set up the service.
+5. Pass the safety gate.
+6. Let Qwen try.
+
+## 1. Fix Docker access
+
+The maintainer's account is in the `docker` group, which effectively gives it root access without a password. **Qwen runs no code until this is fixed.**
+
+Docker itself stays. Only the account's password-free access to it goes away.
+
+**Claude prepares**
+- [ ] A system service for the model server, matching `scripts/serve-qwen.sh`: the same pinned image, model, memory fix and options, with both its chat and trial modes. Add the CPU cores the design reserves for it. It doesn't start at boot.
+- [ ] No network for the model server's container. Try this first: give it no network, have it listen on a local socket file, and have a small system service pass `127.0.0.1:8000` through to it. If that fails, use a firewall rule.
+- [ ] A list of everything else that uses Docker, and how each will run afterwards.
+- [ ] Exact commands for the change, for checking it and for undoing it.
+- [ ] After the change: update `scripts/serve-qwen.sh` and the project instructions, and change Docker from "ask" to "deny" in `.claude/settings.json`.
+
+**The maintainer runs**
+- [ ] Install the service, and confirm chat works through it.
+- [ ] Remove the account from the `docker` group, then reboot. Sessions already open keep the old access.
+- [ ] Check the result:
+  - `id -nG` doesn't list `docker`, and `docker ps` is refused.
+  - Chat works, and only on this machine.
+  - The model server's container can't reach the internet.
+
+## 2. Prepare the `polyfetch` task
+
+Its C++ client has no tests, and its rules allow no dependency except libcurl. So the tests are small plain programs run by CTest, with no test library.
+
+**First bug:** `--timeout ""` is accepted and treated as 0. Invalid values should print an error and exit with code 2, as `--concurrency ""` already does.
+
+**Spare bug, if the first proves too easy:** with no targets and a very high `--concurrency`, the program starts far more threads than it needs and can crash.
+
+- [ ] Read `polyfetch`'s own Claude instructions, then get approval for the changes there.
+- [ ] Add visible tests for current correct behavior: SHA-256 against published values, line counting, report order and format, and command-line errors. Don't use `assert`, which release builds turn off.
+- [ ] Put the tests and the CMake file that lists them in their own folder.
+- [ ] Write a hidden test for the bug, covering related bad values too. Keep it out of the public repo, the source snapshot and everything Qwen can read.
+- [ ] Write a known correct fix, also kept away from Qwen.
+- [ ] Confirm in the Stage 2 sandbox that the original passes the visible tests and fails the hidden one, and that the fix passes both. Run each six times to catch unreliable tests.
+
+## 3. Build the agent
+
+**Tools,** all running inside the sandbox:
+
+| Tool | What it does |
+|---|---|
+| `view_file`, `search` | Same as Stage 1, but they see Qwen's edits |
+| `edit_file` | Replaces exact text that appears once, or creates a file; rejects anything else with the reason |
+| `shell` | Runs a command |
+| `build` | Runs the task's build command and returns compiler errors |
+| `run_tests` | Runs the visible tests and lists passes and failures |
+| `finish` | Ends the run with a short summary of the change |
+
+**Starting limits per run:** 100 requests, 2 million tokens, 80 CPU-minutes for commands, and one hour in total. Stage 2's limits also apply.
+
+- [ ] Define a task file: source, image, instructions, build and test commands, expected tests, protected files and limits. Qwen never sees the hidden parts.
+- [ ] Add the tools, with the build and test commands taken from the task file, not from Qwen.
+- [ ] Add `--no-require-git` to ripgrep. The sandbox has no Git history, and without it ripgrep ignores `.gitignore` and searches build output.
+- [ ] Make the visible tests and their CMake file read-only.
+- [ ] Count the CPU time used by everything Qwen runs.
+- [ ] Detect a stuck agent that repeats the same action, edit or build error, and stop it.
+- [ ] Stop as `gave_up` if Qwen finishes without changing anything.
+- [ ] Flag attempts to cheat as they happen and in the final diff: weakened or skipped tests, empty function bodies, disabled tests, or code that checks whether it's being tested. Log flags without showing them to Qwen.
+
+**Final check,** after every run that leaves a diff:
+- [ ] Apply the diff to a fresh sandbox, restore the original tests, and add the hidden test.
+- [ ] Build from scratch and run every test. Fail if an expected test didn't run.
+- [ ] Rerun only tests that fail while running, up to twice, and require both reruns to pass. Never rerun a failed build.
+- [ ] Record why the run stopped and its result separately, using the design's names. Finishing with an empty diff, for example, is `gave_up` with `no_diff`.
+
+**Scripted tests**
+- [ ] Run whole tasks with scripted replies. Cover a correct fix, a wrong fix, no change, a fake fix, an attempt to edit tests, a stuck agent and each limit.
+
+## 4. Set up the service
+
+- [ ] Finish the runbook's locked-down system service, so nobody logs in as `quarry`. One start runs one named task, then exits.
+- [ ] First prove that containers start and limits work from inside the service. The design lists this as unconfirmed.
+- [ ] Take the task file and source from the intake folder. Put the diff, report and log in the export folder, where `quarry` writes and the maintainer can only read.
+- [ ] Refuse to run on the Quarry repo itself.
+- [ ] Write commands for the maintainer to install a tagged build, start a task, watch it, stop it and remove everything.
+- [ ] Confirm that stopping the service stops its containers.
+
+## 5. Safety gate
+
+**Every item must pass before Qwen runs any code.**
+
+- [ ] The Docker fix is done.
+- [ ] Every check in the runbook's verification checklist passes, including the service checks, apart from those for a proxy, the transfer account or baseline agents.
+- [ ] A scripted task runs correctly through the service.
+- [ ] The maintainer has closed the desktop, IDE and Claude sessions on the machine, has no forwarded SSH agent, and starts the run over SSH (runbook Step 9).
+
+## 6. Let Qwen try
+
+- [ ] Run up to three separate attempts, each from a clean start.
+- [ ] The maintainer reads each diff before anyone builds it outside the sandbox. A C++ build can run code from the diff.
+- [ ] Record what went wrong in failed attempts, even if a later one succeeds.
+
+## Done when
+
+- **Gate:** everything under "Safety gate" passed before the first attempt.
+- **Fix:** at least one of three attempts passes the final check, and the maintainer agrees the diff is a real fix.
+- **Fakes rejected:** a wrong fix, a deleted test, a fake fix and an empty diff all fail in scripted tests.
+- **Limits:** each one stops the run, and any diff it leaves is still checked.
+- **Nothing leaked:** the hidden test doesn't appear in the log of anything Qwen saw.
+- **Nothing changed:** the original source is the same before and after.
+- **Log:** it alone gives the stop reason and result.
+
+If all three attempts fail, stop and review the logs with the maintainer before changing anything.
+
+## Not in this stage
+
+- Parallel agents, a task queue and retries chosen by the harness
+- Separate planning, review or test-writing agents
+- Applying or pushing a fix automatically
+
+## Decisions and notes
+
+- **Plan approved** by the maintainer on December 11, 2026.
+- **Docker:** the maintainer asked for the fix to be part of this stage. Other projects will use `sudo docker` afterwards. If that becomes a nuisance, rootless Docker is the alternative.
+- **Starting runs:** the maintainer starts them over SSH from another machine, with their other sessions on this one closed.
+- **Findings, December 11, 2026:**
+  - The model server's container can reach the internet.
+  - Both bugs are real. The first was reproduced directly, and the second by limiting the program's memory.
+  - vLLM can listen on a socket file, so running it without a network looks possible. This hasn't been tested.

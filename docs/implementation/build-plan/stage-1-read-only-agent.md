@@ -1,0 +1,105 @@
+# Stage 1: Read-only agent
+
+**Goal:** Qwen answers questions about code by reading and searching one folder. It can't change files or run commands.
+
+**Status:** Not started
+
+**Needs:** Stage 0 finished, the model server running, and ripgrep installed by the maintainer (`sudo apt install ripgrep`).
+
+**Read first:** "Inference plane", "Action plane", "Outcomes" (under "Control plane") and "Event log" (under "Measurement plane") in the [harness design](../harness-design.md).
+
+## How it works
+
+```text
+harness agent --root DIR "question"
+  -> send the question and tool list to Qwen
+  -> Qwen asks for one or more tools -> harness checks and runs each -> results go back
+  -> repeat until Qwen calls `finish` or reaches a limit
+```
+
+Each run answers one question. The screen shows one line per tool call, then the answer. The command succeeds only if Qwen called `finish`.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `view_file` | Path, optional first and last line | Numbered lines; a range is required for large files |
+| `search` | Mode (`text` or `files`), pattern, optional path | `text`: matching lines with file and line number. `files`: matching file names, so Qwen can find its way around |
+| `finish` | Answer, citing files and line numbers | Ends the run and prints the answer |
+
+## Starting limits
+
+All are settings, and each run records the ones it used.
+
+| Limit | Value |
+|---|---|
+| Requests to Qwen per run | 40 |
+| Tokens per run, counting the full prompt of each request | 500,000 |
+| Time per run | 15 minutes |
+| Length of one reply, including reasoning | 16,384 tokens |
+| `view_file` | 400 lines or 32 KB per call |
+| `search` | 100 results or 32 KB per call, and 10 seconds |
+
+## Work items
+
+**Model client**
+- [ ] Send tool definitions, and assemble tool calls that arrive in pieces. One reply can hold several calls.
+- [ ] Add tool calls and results to the message history, keeping Qwen's earlier reasoning.
+- [ ] Send the temperature, seed and reply length explicitly, instead of relying on the server's defaults.
+- [ ] Stop waiting if the server goes silent or the run's time is up. Today the client can wait forever.
+- [ ] Retry connection failures up to three attempts, then stop as `harness_error`.
+- [ ] Build a scripted fake server, so tests don't need Qwen.
+
+**Tools**
+- [ ] Add `view_file` and `search`, limited to the chosen folder.
+- [ ] Cap each result's size and say when text was cut.
+- [ ] Return unknown tools, bad arguments and failed calls to Qwen as errors, without crashing.
+- [ ] Handle binary files, invalid text and very long lines.
+- [ ] Install ripgrep in the GitHub checks.
+
+**Agent loop**
+- [ ] Add `harness agent`, with the limits above.
+- [ ] Keep the instructions to Qwen in a file in the repo, not inside the code.
+- [ ] Remind Qwen after a reply with no tool call; stop as `gave_up` after three in a row.
+- [ ] Treat a reply cut off by its length limit separately from one with no tool call: tell Qwen it was cut off.
+- [ ] Stop before a request that wouldn't fit in the model's context.
+- [ ] Record why each run stopped: `finished`, `gave_up`, `budget_exhausted` (with which limit) or `harness_error`.
+
+**Event log**
+- [ ] Write one JSONL file per run under `~/.local/state/quarry/runs/`, readable only by its owner. Keep logs until the maintainer deletes them.
+- [ ] Start with the run's settings: question, folder, model, instructions, limits, sampling settings and harness version.
+- [ ] Use the design's event names. Give each event a format version, run ID, step, both timestamps and token counts.
+- [ ] Save each event as it happens, so an interrupted run leaves a usable log.
+
+## Safety details
+
+- **Folder choice:** refuse `/` or the home folder. Don't choose a folder containing passwords or keys, because file contents go into the log.
+- **Paths:** resolve symbolic links before checking that a path is inside the folder.
+- **Hidden files:** refuse any path with a part starting with `.`, including `.git`, in both tools. Ripgrep's own protection doesn't apply to a path it's given directly.
+- **Special files:** refuse anything that isn't a regular file or folder, such as a pipe or device.
+- **Ripgrep:** run it without a shell or inherited environment. Pass the pattern with `-e`, paths after `--`, and use `--no-config`.
+- **Screen output:** remove terminal control codes from model text and file contents. Fix this in `harness chat` too.
+- **Instructions hidden in files:** a file could try to mislead Qwen. At this stage the worst result is a wrong answer. File text can't imitate the model's main control markers: a test on December 11, 2026 showed the server treats them as ordinary text in tool results.
+
+## Done when
+
+- **Folder limits:** tests show that `../`, absolute paths, symbolic links and hidden paths can't be read, and that a pattern starting with `-` isn't treated as an option.
+- **Failures:** tests cover malformed and cut-off tool calls, several calls in one reply, no tool call, oversized results, a silent server and every limit.
+- **Answers:** Qwen gets at least eight of ten right on `polyfetch`, from five questions asked twice. One question's answer isn't in the folder, and Qwen must say so.
+- **Evidence:** the cited files and lines support each correct answer.
+- **Log:** it alone shows each request, tool call, result and stop reason.
+- **Nothing changed:** `git status` in `polyfetch` is the same before and after.
+
+The questions and expected answers are written, and approved by the maintainer, before Qwen sees them. They're kept outside `polyfetch`.
+
+## Not in this stage
+
+- Editing, running commands and containers
+- Finding definitions with clangd (`symbol`) and searching by meaning
+- Shortening long histories; a run stops instead
+- Follow-up questions within a run (saved for later in the [overview](overview.md#after-all-stages-are-complete))
+
+## Decisions and notes
+
+- **Qwen's tool calls, tested December 11, 2026:** streaming works, as do several calls in one reply and sending results back. When a reply is cut off partway through a call, the server drops the call silently, so it looks like an empty reply.
+- **Sampling:** the model's own default temperature is 1.0, so answers vary between runs. That's why each question is asked twice.
+- **Ripgrep:** use the installed program, not a Rust library, because Stage 3 will run the same program inside the sandbox.
+- **From the Stage 0 review:** the missing read timeout is the "server goes silent" work item above. Separately, Ctrl-C during a reply ends `harness chat` and loses the conversation, because only the line editor handles it. An agent run must instead stop cleanly and save its event log, so give the agent loop its own interrupt handling.

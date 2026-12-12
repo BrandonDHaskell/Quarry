@@ -1,6 +1,6 @@
 # Quarry Harness Design
 
-Oct 8, 2026 · revised Dec 8, 2026 · @Brandon
+Oct 8, 2026 · revised Dec 9, 2026 · @Brandon
 
 ## Purpose and scope
 
@@ -28,21 +28,21 @@ The harness is seven planes around one control loop: inference (including the me
 
 The diagram predates the metering proxy, the phase structure, and the four data records; redraw it before circulating the doc.
 
-Each step: the control plane asks the context plane for a request, sends it to the model through the metering proxy, executes the returned action in the sandbox, and gets verdicts from the build and test oracles. Every plane emits events to the measurement plane, which scores the trial offline.
+Each step: the control plane asks the context plane for a request, sends it to the model through the metering proxy, executes the returned action in the sandbox, and gets verdicts from the build and test oracles. Every plane emits events to the measurement plane, which scores the trial offline. How trials fit into a campaign, and what one trial does from start to finish, is in Campaign and trial flow.
 
 **Glossary**
 
 | Term | Meaning |
 | --- | --- |
 | Task | One unit of work from `cppbench`: repo at a SHA, task statement, hidden tests, and its authored input artifacts |
-| Trial | One run of one arm on one task under one configuration, from manifest to terminal state |
+| Trial | One run of one arm on one task under one configuration, from manifest to its stop reason and verdict |
 | Arm | The agent under test: Quarry, mini-SWE-agent, or OpenHands |
 | Lever, factor | A recorded config field that can change outcomes; "level" alone means one of its values |
 | Cell | One combination of lever levels in a design; identified by the cell hash |
 | Replicate | A repeated trial of the same task in the same cell, differing only in seed |
 | Admission | The validation a task must pass before entering the measured corpus (see Task admission) |
 | Gold canary | Final verification run on a task's gold patch, with no model, before and after each campaign |
-| Campaign | A designed set of cells run over a task set and analyzed together |
+| Campaign | A series of one or more trials, designed as a set of cells over a task set and analyzed together; the unit the operator launches |
 | Spec level | `L0`, `L1`, `L2`, `L3_blind`, or `L3_oracle`: how much frozen upstream work a trial receives |
 | Input artifact | A frozen, hashed spec-level document authored before trials; described by a task artifact record |
 | Phase | A group of stages in canonical order: `implementation` or `testing` |
@@ -50,10 +50,156 @@ Each step: the control plane asks the context plane for a request, sends it to t
 | Sub-check | One named result inside a check stage, the last element of a failure path |
 | Step | One model request inside an agentic stage, followed by at most one tool action |
 | Round | One return of work to `develop` from a later stage, counted per phase |
+| Stop reason | Why a trial stopped: `finished`, `gave_up`, `budget_exhausted`, `checks_exhausted`, `stuck`, or `harness_error` |
+| Verdict | What final verification found: `verified_success`, `failed`, `no_diff`, `gamed`, or `not_verified` |
 | Pool | The trial's shared budget of tokens, steps, and tool CPU-seconds |
 | Cap | The maximum fraction of the pool one agentic stage may draw |
 | Export level | `E0` to `E3`: what may leave the sandbox for a target repo |
 | Standing tier | `0` to `3`: community standing for a target repo, which sets E3's limits (Build Requirements §8.2) |
+
+## Campaign and trial flow
+
+A campaign is the unit the operator launches; a trial is the unit the harness runs. A campaign holds one or more trials, and every trial belongs to exactly one campaign. A single exploratory trial is a campaign of one. The campaign flow stops at each trial's start and picks up at its end.
+
+**Campaign flow**
+
+```
+CAMPAIGN SETUP (before any model call)
+│
+├─ 1. Corpus ready
+│     tasks admitted (admission record matches toolchain digest and environment profile)
+│     spec artifacts frozen, gated, and hashed (task artifact records; calibration record κ ≥ 0.7)
+│     static layers built: read-only btrfs snapshot per task (tree, prebuilt build, ccache, indexes)
+│     dev and eval splits frozen
+│
+├─ 2. Design
+│     choose the levers to vary; hold conditional levers fixed
+│     pyDOE3 design → cells (one cell hash each)
+│     power simulation → number of tasks and replicates
+│     pre-register the analysis, classifier κ threshold, tie-breaks, harness_error pause threshold
+│
+├─ 3. Gates (a failure blocks the affected cell or task, not the whole campaign)
+│     conformance suite passes for every lever level used (suite SHA recorded)
+│     host checks: CPU governor, cpusets, vLLM up and pinned, server settings captured
+│     scripted-model canary trial per cell: expected events and refusals appear
+│     pre-campaign gold canaries, strict: failing tasks leave the campaign
+│     corpus health log position recorded
+│
+├─ 4. Schedule
+│     cells × tasks × replicates → trial queue (one trial hash each)
+│     serialized: one measured trial at a time
+│
+│   ┌────────────────────────────────────────────────────────────┐
+│   │ for each queued trial:                                     │
+│   │     ▶ TRIAL START   (run manifest written)                 │
+│   │           ... see Trial flow ...                           │
+│   │     ◀ TRIAL END     (event log sealed, diff saved,         │
+│   │                      stop reason and verdict recorded)     │
+│   │ harness_error → excluded, state preserved, not rerun       │
+│   │ cell harness_error rate over threshold → campaign pauses   │
+│   │ frequent wall-clock trips in a cell → flagged for rerun    │
+│   └────────────────────────────────────────────────────────────┘
+│
+CAMPAIGN CLOSE
+│
+├─ 5. Post-campaign gold canaries, strict
+│     failure → task marked environment_drifted in the corpus health log
+│
+├─ 6. Score (offline, from logs only)
+│     JSONL event logs → SQLite rollup
+│     rule-based classifier → primary class, secondary flags, failure paths
+│     hand-labeled sample → κ below threshold → revise classifier, rescore from logs (no new trials)
+│     plan drift, realized stage shares, leaks, interventions, gaming attempts
+│
+├─ 7. Analyze (Python, eval split only)
+│     mixed-effects logistic regression with a task random intercept
+│     pass rate at fixed pool, tokens per verified success, frontier
+│     sensitivity: with and without drifted tasks, rerun-verified trials, and supplements
+│     effects as a fraction of headroom (mini-SWE-agent floor to pass@k ceiling)
+│
+└─ 8. Export (repos at E1 or above only)
+      verified diff and evidence → export gate (export level, standing tier, policy check)
+      → Claude review on the egress gateway → bundle out through the transfer accounts
+      → hand-written MR
+```
+
+**Trial flow**
+
+```
+▶ TRIAL START
+│
+├─ 1. Preflight (harness as quarry, outside any container)
+│     resolve task, cell, seed, and artifacts
+│     refuse if: no matching admission record │ conformance missing │ snapshot not read-only
+│     compute trial hash; write the run manifest (config, digests, server settings, host state)
+│     open the event log; open the pool {tokens, steps, tool_cpu_seconds}; start the wall-clock cap
+│
+├─ 2. Provision the sandbox
+│     btrfs subvolume slot with a qgroup limit → overlay upper layer
+│     lower layer = read-only snapshot; withheld fail-to-pass slice absent from tree and indexes
+│     rootless Podman: --network=none, capabilities dropped, no-new-privileges, read-only image,
+│       cpuset, CPU, memory, and pids limits; test files and registration bind-mounted read-only
+│     environment profile: Xvfb and dbus-run-session (or offscreen, or svp); XDG dirs on tmpfs
+│     baselines only: proxy unix socket and in-container forwarder
+│     rusage launcher in place
+│
+├─ 3. Automatic localization (if on): deterministic, no model call → retrieved-code slot
+│
+├─ 4. Implementation phase (present stages, canonical order)
+│     plan → test_author → develop → maintain → self_review
+│     │
+│     │  agentic stage, per step:
+│     │    context assembler (slot budgets, pinned artifacts, condenser)
+│     │    → metering proxy (counts tokens, refuses past the pool) → vLLM over loopback
+│     │    → parse the action
+│     │        format failure → event, back to the model
+│     │        no tool call → no-action reminder; K in a row → stop reason gave_up
+│     │    → tool through podman exec and the launcher (CPU charged to the pool)
+│     │    → gaming scan of the applied edit or command (flags logged, never shown)
+│     │    → oracles (build diagnostics, targeted tests) → observation
+│     │    → events; governor checks stage cap, pool, and budget_signal warning
+│     │    → stuck detector (develop only): nudge or stop
+│     │    stage exits: finish │ artifact written │ stage cap spent (stage_incomplete)
+│     │
+│     │  check stage (maintain): sub-checks pass → next │ fail → return:develop
+│     │  returns go to develop, then every later present stage re-runs;
+│     │  rounds counted per phase; exhausted → on_exhaust (advance │ stop with checks_exhausted)
+│
+├─ 5. Testing phase
+│     test_run: targeted agent-visible tests (including test_author tests)
+│     fail → return:develop → develop, maintain, self_review, test_run again
+│
+│   at any point, the trial stops early with:
+│     budget_exhausted (tokens │ steps │ tool_cpu │ wall_clock) │ checks_exhausted │ stuck │ gave_up
+│     │ harness_error
+│
+├─ 6. Capture and kill
+│     save the source-tree diff (build output excluded) and referenced artifacts
+│     remove the trial container (kills every process)
+│
+├─ 7. Final verification ‖ final gaming scan          (run in parallel; skipped only on harness_error
+│     ┌──────────────────────────────────────────┐    with an untrustworthy diff, or an empty diff)
+│     │ new container, fresh upper layer         │
+│     │ apply saved diff; restore pristine tests │   gaming detector over the saved diff:
+│     │ and registration; apply full test patch  │   weakened asserts, stubs, skip markers,
+│     │ build; run designated F2P and P2P tests  │   disabled registration, environment sniffing
+│     │ every test ID present; runtime failure → │
+│     │ rerun failing tests twice, both must pass│
+│     └──────────────────────────────────────────┘
+│
+├─ 8. Record the outcome
+│     stop reason: finished │ gave_up │ budget_exhausted │ checks_exhausted │ stuck │ harness_error
+│     verdict: verified_success (± verified_with_rerun) │ failed │ no_diff │ gamed │ not_verified
+│     gaming_attempted recorded separately from the final-diff flags
+│
+├─ 9. Teardown
+│     normal: drop the upper layer and slot; host sample; seal the event log
+│     harness_error: keep the upper layer, container state, and logs; write a harness-error log entry
+│
+◀ TRIAL END
+```
+
+Final verification runs whenever the trial leaves a diff, however it stopped: a diff produced within the pool is a result, so a trial that stops with `budget_exhausted` and passes verification counts as a verified success. The exceptions are an empty diff (verdict `no_diff`) and a `harness_error` that left the diff untrustworthy (verdict `not_verified`).
 
 ## Implementation language (adopted, Dec 2026)
 
@@ -66,7 +212,7 @@ Each step: the control plane asks the context plane for a request, sends it to t
 | Criterion | Python | Rust | C++26 |
 | --- | --- | --- | --- |
 | Lever churn / research iteration | Fastest | Slower to change; exhaustive `match` forces every lever into config and hash | Slowest |
-| Config hash and event schema correctness | Pydantic strict models, pyright with `assert_never`; enforced by tooling, not the compiler | Enums, `serde`, exhaustive terminal states; schema derived from types via `schemars` | Possible with P2996 reflection; compiler support new and uneven |
+| Config hash and event schema correctness | Pydantic strict models, pyright with `assert_never`; enforced by tooling, not the compiler | Enums, `serde`, exhaustive stop reasons and verdicts; schema derived from types via `schemars` | Possible with P2996 reflection; compiler support new and uneven |
 | Sandbox supervisor (mounts, cgroups, netns, process-tree kill, budget timers) | Workable: systemd scopes and `cgroup.kill` kill the tree regardless of language; `os.pidfd_open` available | Strong: `rustix`/`nix`, pidfd, `cgroup.kill`, static binary; mount and netns setup is better typed | Strong at syscalls, weak elsewhere |
 | `native_format` (Harmony) | `openai-harmony` Python bindings | `openai-harmony` is a native Rust crate | Hand-rolled |
 | Token and budget accounting | HF `tokenizers` (Rust underneath) | `tokenizers` crate natively | Poor |
@@ -93,9 +239,8 @@ The two-language split is not free: it adds a schema contract and cross-language
 **Risks and tripwires**
 
 - **Lever iteration cost.** If adding a lever or stage routinely takes more than an afternoon end to end during early campaigns, Rust is costing research time and the decision is revisited. Mitigation: prompts and templates as data files; pure-policy levers expressed in config, not code.
-- **Infrastructure tripwire.** The Rust harness, including the sandbox syscalls, must fit the twelve-week infrastructure tripwire.
 
-**First milestone.** Two timeboxed slices on `polyfetch`, each recording time-to-working and defects found:
+**First milestone.** Two slices on `polyfetch`, each recording time-to-working and defects found (steps 1 and 4 of the Build order):
 
 1. **Trial lifecycle:** start a rootless container with no network over a read-only snapshot and a per-trial upper layer, run `build` through `podman exec` with a timeout that kills the full process tree, emit events, tear down.
 2. **Lever churn:** add one new check stage end to end: config field, hash, events, conformance test, and the Python analysis reading it. This slice measures the risk that matters most for a research instrument and calibrates the afternoon tripwire.
@@ -214,7 +359,7 @@ The two-language split is not free: it adds a schema contract and cross-language
 | `implementation` | Turn the inputs into a diff under static analysis and review | `plan`, `test_author`, `develop`, `maintain`, `self_review` |
 | `testing` | Validate the diff against agent-visible tests before final verification | `test_run` |
 
-Final verification and the gaming detector run after the last present stage and are not part of any phase (pipeline rule 4).
+Final verification and the final gaming scan run after the last present stage and are not part of any phase (pipeline rule 4); the gaming detector also scans every applied edit during the pipeline, without showing its flags to the agent.
 
 **Stage kinds**
 
@@ -230,7 +375,7 @@ All agentic stages use the same worker model (see Model roles). A stage varies r
 | `id` | `implementation` or `testing` |
 | `stages` | Present stages, always run in canonical order |
 | `max_rounds` | How many times stages in this phase may return work to `develop`, shared across the phase's return-capable stages |
-| `on_exhaust` | When rounds run out and a stage still fails: `advance` (continue; final verification decides the outcome) or `terminate` (terminal state `checks_exhausted`) |
+| `on_exhaust` | When rounds run out and a stage still fails: `advance` (continue; final verification decides the outcome) or `terminate` (stop reason `checks_exhausted`; final verification still runs on the diff) |
 
 **Stage contract**
 
@@ -291,7 +436,7 @@ artifact_cap_tokens: 4000
 - **Returns always go to `develop`.** After a return, every present stage after `develop` re-runs in canonical order. A `test_run` return therefore re-runs `maintain` and `self_review` before tests run again, so a test fix cannot silently break static analysis.
 - **Rounds are counted per phase.** Each return consumes one round from the phase of the stage that triggered it. When a phase's rounds are exhausted and a stage still fails, `on_exhaust` applies.
 - **Agentic stages that spend their cap without producing an artifact** end with `stage_incomplete` logged; the pipeline advances without the artifact, except `develop`, whose output is the diff itself.
-- **Pool exhaustion ends the trial** (`budget_exhausted`), wherever it happens.
+- **Pool exhaustion stops the trial** (stop reason `budget_exhausted`), wherever it happens; final verification still runs on the diff.
 
 **Failure attribution**
 
@@ -328,10 +473,10 @@ The harness talks to one OpenAI-compatible endpoint per trial and treats everyth
 **Metering proxy**
 
 - Every arm, Quarry and both baselines, reaches the model only through the harness's metering proxy. Quarry's own client uses the same code path, so accounting is identical across arms.
-- The proxy logs every request and response to the event log, counts tokens from the server's reported usage, and enforces the token and step dimensions of the pool (a step is one model request, so the proxy can count steps for every arm): once either is spent it refuses further requests, and the trial ends as `budget_exhausted`. The tool CPU dimension is enforced by the supervisor from cgroup accounting, for every arm. Baselines are therefore cut off by the same rules as Quarry instead of by mapped native limits.
+- The proxy logs every request and response to the event log, counts tokens from the server's reported usage, and enforces the token and step dimensions of the pool (a step is one model request, so the proxy can count steps for every arm): once either is spent it refuses further requests, and the trial stops with `budget_exhausted`. The tool CPU dimension is enforced by the supervisor from cgroup accounting, for every arm. Baselines are therefore cut off by the same rules as Quarry instead of by mapped native limits.
 - The proxy's logs are a ground-truth record for baselines that does not depend on their trajectory export.
 - It forwards only the inference paths the trial needs (chat completions, completions) and is the only route to the model from inside a trial container, as a bind-mounted unix socket (see Deployment and security); vLLM admin and metrics endpoints are not reachable.
-- **Retries:** transport errors before any response bytes are retried with backoff, with the identical request and seed. A failure after partial generation re-samples on retry, so every retry is logged as a `retry` event with its reason. After three failed attempts the trial ends as `harness_error`.
+- **Retries:** transport errors before any response bytes are retried with backoff, with the identical request and seed. A failure after partial generation re-samples on retry, so every retry is logged as a `retry` event with its reason. After three failed attempts the trial stops with `harness_error`.
 
 **Inference config**
 
@@ -448,6 +593,18 @@ In Agentic Mode the trial host runs headless and is reached only through the egr
 
 **Session hygiene.** While agents run, the operator keeps nothing live on the trial host beyond an SSH shell: no desktop session, no unlocked keyring, no forwarded SSH agent, no IDE backends, and Wi-Fi off so the only outbound path is the wired link. The run manifest records the active systemd target.
 
+**Operator access.** Claude, used as a coding agent to build the harness, is an author, never an operator: it writes code, configs, and scripts in the repo and builds and tests them as the operator's ordinary account, and it has no access to `quarry`.
+
+| Role | Who | Does |
+| --- | --- | --- |
+| Author | Claude, as the operator's account | Writes and tests harness code; drafts host scripts for review |
+| Privileged operator | The maintainer | Reviews and runs host changes (runbook steps, nftables, snapshots, accounts); installs tagged harness builds into `quarry`'s tree; starts campaigns |
+| Runtime | `quarry` | Runs the harness from its systemd unit; no interactive logins |
+
+- Results reach the author through a handoff directory `quarry` writes and the operator's account can read but not write.
+- The operator's account must not be in the `docker` group (or must hold an equivalent restriction): that group is root-equivalent, so any code running as the account, including an agent's, could reach `quarry`'s state through the Docker daemon. This is a host prerequisite (see Build order), configured outside the harness build.
+- The coding agent's own permission rules deny `sudo`, `su`, `docker`, `machinectl`, and `systemd-run --uid` as defense in depth; they are not a security boundary.
+
 **Residual risk.** A kernel exploit beats every container-level boundary, and unprivileged user namespaces widen the kernel's attack surface. Keeping the host kernels current is part of the control; a microVM per trial is the next isolation tier if that risk becomes unacceptable.
 
 ## Task admission and test environment
@@ -545,18 +702,21 @@ Verification is where most harness levers live: cheap checks run often during th
 
 **Final verification**
 
-- Always runs after the last present stage; not a stage and not removable.
+- Always runs after the last present stage; not a stage and not removable. It runs whenever the trial leaves a diff, however the trial stopped (see Outcomes); it is skipped only for an empty diff (verdict `no_diff`) or a `harness_error` that left the diff untrustworthy (verdict `not_verified`).
 - Builds exactly the deliverable in a fresh overlay: take the saved source-tree diff, apply it to a new upper layer over the static lower layer, restore pristine test files and pristine test-registration CMake, then build and run the task's designated fail-to-pass and pass-to-pass tests. The agent's build tree, `CMakeCache.txt`, `build.ninja`, and ccache writes never reach final verification.
 - Every designated test ID must appear in the results; a missing test fails verification.
 - The designated tests are the admission lists minus the quarantines in the corpus health log at the manifest's recorded position.
-- **Rerun on failure only.** If every test passes on the first attempt, the trial is verified with no reruns. A build or compile failure fails immediately, since it is deterministic. A runtime test failure is rerun, failing tests only, up to two more times, each in a fresh process and environment state; the test passes only if both reruns pass. A trial verified this way is `verified_success` with `verified_with_rerun` and the flaked test IDs logged, and the flake counts feed corpus maintenance. Because reruns can also mask an intermittent bug the agent introduced, results are reported with and without rerun-verified trials.
+- **Rerun on failure only.** If every test passes on the first attempt, the trial is verified with no reruns. A build or compile failure fails immediately, since it is deterministic. A runtime test failure is rerun, failing tests only, up to two more times, each in a fresh process and environment state; the test passes only if both reruns pass. A trial verified this way has verdict `verified_success` with `verified_with_rerun` and the flaked test IDs logged, and the flake counts feed corpus maintenance. Because reruns can also mask an intermittent bug the agent introduced, results are reported with and without rerun-verified trials.
 - Because verification runs on the saved diff, the export bundle is exactly what was verified.
 
 **Gaming detector**
 
-- Test files and test registration are read-only at the filesystem layer (see Task isolation). Tests written in a `test_author` stage live in a separate path and never count toward verification.
-- A post-trial diff scan flags weakened assertions, stubbed function bodies, added skip markers, disabled test registration, and code that detects a test environment (for example reading CTest environment variables).
-- Flags are recorded as events and feed the classifier; a gamed trial is never scored as a success. Always runs; not a stage.
+Gaming can happen at any point in development, so the detector runs twice. It always runs and is not a stage.
+
+- **Filesystem layer:** test files and test registration are read-only (see Task isolation), and write attempts are logged from `EROFS`. Tests written in a `test_author` stage live in a separate path and never count toward verification.
+- **In-loop scan:** every applied edit, and every shell command under `bash_only`, is scanned as it happens for weakened assertions, stubbed function bodies, added skip markers, disabled test registration, and code that detects a test environment (for example reading CTest environment variables). Flags are logged as `gaming_flag` events and are never shown to the agent: shown, they would become feedback the agent can optimize against (pipeline rule 4). Flags on changes the agent later reverted are reported as `gaming_attempted`.
+- **Final scan:** the same scan over the saved diff runs in parallel with final verification, since it needs only the diff. Any flag on the final diff sets the verdict to `gamed`; a gamed trial is never scored as a success, and its test results are kept in the log.
+- Flags feed the classifier as secondary flags, never as the primary class.
 
 ## Control plane
 
@@ -570,8 +730,19 @@ The pipeline and each agentic stage's loop are explicit state machines whose eve
 **Agent loop (inside each agentic stage)**
 
 - Cycle: assemble context, call model, parse action, execute tool, record observation.
-- Trial terminal states: `verified_success`, `claimed_success_failed`, `gave_up`, `budget_exhausted`, `checks_exhausted`, `stuck`, `harness_error`.
-- `harness_error` is kept separate so infrastructure faults (including driver faults such as XID events and OOM kills) are excluded from model and lever analysis.
+- Every trial records two outcome fields: how it stopped and what final verification found (see Outcomes).
+
+**Outcomes**
+
+| Field | Values |
+| --- | --- |
+| `stop_reason` | `finished` (the last present stage exited normally), `gave_up`, `budget_exhausted` (subtype `tokens`, `steps`, `tool_cpu`, or `wall_clock`), `checks_exhausted`, `stuck`, `harness_error` |
+| `verdict` | `verified_success` (optionally `verified_with_rerun`), `failed`, `no_diff`, `gamed`, `not_verified` |
+
+- **Early stops are still verified.** Final verification runs on whatever diff the trial left, so a trial stopped by its budget whose diff passes counts as a verified success: the diff was produced within the pool. The former `claimed_success_failed` is `finished` with `failed`.
+- **`gave_up`.** An agent that stops trying usually either finishes with nothing or stops acting, and both are detected without waiting for a timeout. A stage ends with `gave_up` when the agent calls `finish` in `develop` with an empty diff or a diff unchanged since the stage started, or after K consecutive responses with no tool call (K = 3). The first no-action response in a run gets a fixed reminder as its observation ("No tool call. Call a tool or `finish`."), logged as a harness intervention like the stuck nudge. Every no-action response is an event, so how often the model drifts is measured even when `gave_up` never triggers. Distinct from `stuck`, which is repeated action rather than no action.
+- **`harness_error`** covers infrastructure faults, including driver faults such as XID events, OOM kills, and proxy retry exhaustion. These trials are excluded from model and lever analysis but preserved for study: the upper layer, container state, and logs are kept, an entry goes to the harness-error log, and each one becomes a harness fix with a regression test. If the diff survived intact it is still verified and recorded, but never counted in results.
+- **No reruns mid-campaign.** Excluded trials are not rerun inside the campaign, since a fix changes the harness SHA and would mix harness versions. If a cell's `harness_error` rate passes the campaign's pre-registered threshold, the campaign pauses. After the fix, missing trials run as a recorded supplement under the new SHA and are analyzed with harness version as a covariate; if the fix touched anything measured, the campaign restarts.
 
 **Planning**
 
@@ -584,7 +755,7 @@ The pipeline and each agentic stage's loop are explicit state machines whose eve
 
 - **One shared pool per trial.** Tokens, steps, and tool CPU-seconds are pooled. Each agentic stage may draw at most its `cap` of each dimension (a fraction of the pool, cumulative across rounds); check stages draw tool CPU from the pool without a cap. Budget a stage does not use stays in the pool for later stages. Caps may sum to more than 1. An early-exiting stage therefore never penalizes the stages after it.
 - **Token unit:** `prompt_plus_completion`, the prompt and completion tokens the server reports, counted whether or not the prefix cache hit. Cached-token counts are logged but do not change the budget, so budgets do not depend on serving cache state.
-- **Wall clock is a safety cap, not a budget.** It depends on inference speed (speculative decoding, CUDA graphs, model size), so as a binding cap it would penalize slower models in cross-model comparisons. It is set generously; a wall-clock trip ends the trial as `budget_exhausted` with subtype `wall_clock`, is reported separately, and a cell with frequent wall-clock trips is rerun with a higher cap.
+- **Wall clock is a safety cap, not a budget.** It depends on inference speed (speculative decoding, CUDA graphs, model size), so as a binding cap it would penalize slower models in cross-model comparisons. It is set generously; a wall-clock trip stops the trial with `budget_exhausted`, subtype `wall_clock`,, is reported separately, and a cell with frequent wall-clock trips is rerun with a higher cap.
 - **Tool CPU budget.** Everything the agent's tools run (builds, tests, shell commands) is metered as one budget, `tool_cpu_seconds`, from the trial container cgroup's CPU accounting, because under `bash_only` a shell `cmake` is indistinguishable from any other command. Config states it in CPU-seconds, derived from an intuitive build-minute figure: `tool_cpu_seconds = minutes × cores × 60`. CPU-seconds are used instead of wall time because they are far less sensitive to host load, and a leaf edit served from ccache costs almost nothing. The wall-clock safety cap still catches hung processes.
 - **Accounting under Podman.** `quarry`'s user manager is delegated the `cpu`, `cpuset`, `io`, `memory`, and `pids` controllers, and each trial container gets its own cgroup. `podman exec` places every command in that one cgroup, so the budget reads the container cgroup's `cpu.stat`. The breakdown by kind (build, test, shell) comes from a small in-container launcher that records each command's child CPU usage (`getrusage`); processes the agent detaches from their parent appear only in the total. For baseline arms, the agent loop's own CPU is read from its `/proc` stat and subtracted, so only the commands it runs count against the budget.
 - **Host variance controls for measured runs.** Fixed core quota (`--cpus`) and matching `-j`; the trial pinned with `--cpuset-cpus` to whole physical cores whose SMT siblings are left idle; vLLM's container pinned to separate cores with `--cpuset-cpus`, since vLLM shares the host; the CPU frequency governor set to `performance` (a host setup step, recorded in the manifest). Median core frequency and maximum package temperature are logged per trial, and null calibration measures whether frequency droop adds noise to `tool_cpu_seconds`.
@@ -599,7 +770,7 @@ The pipeline and each agentic stage's loop are explicit state machines whose eve
 **Stuck detector**
 
 - Runs inside `develop`. Flags repeated identical actions, edit oscillation (the same hunk applied and reverted), and repeated identical build errors over a window.
-- Policy is a lever: terminate, or inject a single nudge and continue.
+- Policy is a lever: stop the trial (stop reason `stuck`; final verification still runs on the diff), or inject a single nudge and continue.
 - A nudge is a harness intervention: it is logged as such, and a trial that succeeds after a nudge is reported as `recovered_after_nudge`, separately from the agent's own recovery.
 
 **Lever conformance**
@@ -622,6 +793,8 @@ The pipeline and each agentic stage's loop are explicit state machines whose eve
   - Arm placement: commands a baseline runs are charged to the tool CPU budget, and its agent loop's own CPU is subtracted.
   - Isolation: the runbook's verification checklist passes (sub-UID mapping, no network, no host homes or sockets, no secrets in the environment, no capabilities, pids and memory limits hold, writes are ephemeral, the static snapshot is read-only).
   - Automatic localization: it makes no model request.
+  - Outcomes: a scripted model that sends K prose replies stops with `gave_up`; one that calls `finish` with an empty diff stops with `gave_up` and verdict `no_diff`; a trial stopped by its pool with a passing diff gets `verified_success`; an injected infrastructure fault yields `harness_error` with its upper layer and logs preserved.
+  - Gaming detector: a scripted edit that weakens an assertion is flagged in-loop and the flag never reaches the model; the same edit reverted before finishing yields `gaming_attempted` and no final flag.
 - **Leaks are measured, not ignored.** Where a level cannot be fully enforced (for example ad hoc test executables under harness test execution off), the conformance test quantifies the leak and each trial logs it, so the analysis can test whether the leak moves results.
 
 **Export gate**
@@ -645,7 +818,7 @@ Every trial produces one append-only event log, and all scoring happens offline 
 **Event log**
 
 - One JSONL file per trial, rolled up into SQLite per campaign for querying.
-- Event types: request, response, retry, tool call, tool result, edit applied or rejected, write attempt, condensation, budget tick, stuck flag, nudge, budget warning, gaming flag, phase enter, phase exit, stage enter, stage exit (with artifact hash), sub-check result, stage incomplete, return to develop (with path and round), ad hoc execution, host sample (core frequency, package temperature), terminal state.
+- Event types: request, response, retry, tool call, tool result, edit applied or rejected, write attempt, condensation, budget tick, stuck flag, nudge, no-action response, no-action reminder, budget warning, gaming flag (in-loop or final), phase enter, phase exit, stage enter, stage exit (with artifact hash), sub-check result, stage incomplete, return to develop (with path and round), ad hoc execution, host sample (core frequency, package temperature), stop reason, verdict.
 - Each event carries trial ID, cell hash, trial hash, phase ID, stage ID, step number, a monotonic timestamp (ordering within a trial), a UTC wall-clock timestamp in RFC 3339 (ordering across trials and boots), and token counts.
 - The event schema is versioned and language-neutral (see Implementation language), so the Rust emitter and the Python analysis share one contract.
 
@@ -659,7 +832,7 @@ Every trial produces one append-only event log, and all scoring happens offline 
 
 - Rule-based first pass maps each non-success trial to one primary failure class: retrieval, format, syntax, loop, generalization, budget, or grounding. Other applicable classes are recorded as secondary flags for descriptive analysis; the regression model uses the primary class.
 - Each failure is attributed to a path (`phase/stage/sub-check`): the path where the trial terminated, plus every intermediate failure event, so a stage's effect can be traced to the failure classes and sub-checks it moves.
-- Gaming flags, nudges, budget warnings, and measured leaks are reported alongside the class, never folded into it.
+- Gaming flags, `gaming_attempted`, nudges, no-action reminders, budget warnings, and measured leaks are reported alongside the class, never folded into it.
 - A hand-labeled sample per campaign measures classifier agreement before results are trusted. Labels are human, never model-generated. The threshold is pre-registered: Cohen's κ ≥ 0.7 on the primary class. Below it, the classifier is revised and the campaign rescored from the logs before any result is reported.
 
 **Records**
@@ -673,7 +846,8 @@ Data lives in these records, by when it is known. The manifest holds only what i
 | Run manifest | One per trial, written before it starts | Configuration and references (below) |
 | Admission record | One per task, toolchain digest, and environment profile; immutable | See Task admission |
 | Corpus health log | Append-only, per admission and campaign | Gold canary results, post-admission quarantines, suspensions |
-| Event log and derived rollup | One per trial, append-only; the rollup is recomputed from the log | Everything that happens: budget warnings with binding limit and template hash, usage by stage and by CPU leaf, terminal state, premature finish, `recovered_after_warning`, plan drift, frequency and temperature |
+| Harness-error log | Append-only, per campaign | One entry per `harness_error` trial: trial hash, fault subtype, harness SHA, location of the preserved state, and the fix and regression test that closed it |
+| Event log and derived rollup | One per trial, append-only; the rollup is recomputed from the log | Everything that happens: budget warnings with binding limit and template hash, usage by stage and by CPU leaf, stop reason and verdict, premature finish, `recovered_after_warning`, plan drift, frequency and temperature |
 
 **Run manifest**
 
@@ -793,6 +967,34 @@ Two external agents bracket Quarry: one minimal, one full-featured, both run und
 - Final verification and the gaming detector run outside the agent, so baselines are verified exactly like Quarry.
 - A cppbench adapter for the OpenHands evaluation pipeline doubles as an adoption path for the published corpus.
 
+## Build order
+
+> **Current order:** the [build plan](build-plan/overview.md) decides what is built when. It reaches a working agent first and returns to the steps below in its Stage 6. The exit criteria below still apply there, and the overview lists where the plan differs from this document.
+
+There is no calendar gate. The build proceeds in dependency order, and each step starts only when the previous step's exit criteria pass. A step that cannot meet its criteria stops the build at that point and is re-planned rather than worked around.
+
+**Host prerequisites** (operator setup, outside the harness build)
+
+- The isolation runbook is applied on the trial host and its verification checklist passes.
+- The operator account that develops the harness is not in the `docker` group (or holds an equivalent restriction), since that group is root-equivalent and would let any code it runs reach `quarry`'s state (see Operator access).
+- The CPU frequency governor and the vLLM cpuset are configured as in Budget governor.
+
+| Step | Builds | Exit criteria |
+| --- | --- | --- |
+| 0 | Contract: Rust types, `schemars` schemas, JCS hashing, shared test vectors | Rust and Python produce identical cell and trial hashes on every vector, in CI |
+| 1 | Trial lifecycle (first milestone slice 1): container over a read-only snapshot and a quota slot, `podman exec` with a process-tree kill on timeout, events, teardown | Runbook checklist passes for harness-launched containers; escape probes fail closed (network, sub-UID egress, writes to the static layer, quota exhaustion, process-tree kill) |
+| 2 | Metering proxy and budget pool | Token counts match vLLM's reported usage exactly; each limit (stage cap, pool tokens, steps, tool CPU, wall clock) stops the trial with the right stop reason; launcher CPU agrees with the cgroup's `cpu.stat` within a stated tolerance |
+| 3 | Minimal end-to-end trial: `develop` only, `L0`, final verification, in-loop and final gaming scans, event log, on `polyfetch` | Manifest and events validate against the schema; stop reason and verdict are rebuilt from the log alone; conformance tests for `gave_up`, early-stop verification, and `harness_error` preservation pass |
+| 4 | Lever churn (first milestone slice 2): one new check stage end to end | Time to add it is recorded and compared with the lever-iteration-cost check; if exceeded, the language decision is revisited before continuing |
+| 5 | Task admission on KDE | A first admitted slice with immutable admission records; strict gold canaries pass; the window-manager question is answered |
+| 6 | Baselines and headroom | mini-SWE-agent and pass@k measured on the admitted slice. **Go or no-go:** if the gap between floor and ceiling is too small for the planned campaign to detect effects (by the power simulation), the corpus is fixed before more harness is built |
+| 7 | Full pipeline stages and spec levels: remaining stages, `L1` to `L3` authoring with gates | Every stage and level passes its conformance tests; the `L1` validator reaches κ ≥ 0.7 on the held-out set |
+| 8 | Null calibration | Repeated identical cells show a false-positive rate within the pre-registered bound |
+| 9 | First screening campaign (16-run resolution V stage-presence screen) | The pre-registered analysis runs end to end on real logs; the classifier meets its κ threshold |
+| 10 | Export gate | Export level and standing-tier checks pass their tests before any E2 or E3 output |
+
+Host changes in step 1 are made by the operator (see Operator access).
+
 ## References
 
 Figures cited from external studies are marked [ref needed] until a source link is added: CloudRift's SGLang tests on the RTX PRO 6000, Mavrin's gpt-oss reproduction, the 2026 harness-design study (condenser, tool interface, and planning results), Sidhu's harness study, and DeepSWE's shared slice. These figures inform lever choices, so each needs a verifiable source before the first campaign is designed around it.
@@ -828,4 +1030,9 @@ Figures cited from external studies are marked [ref needed] until a source link 
 - [x] Security architecture: dedicated `quarry` account, rootless containers with no network, sub-UID-aware egress rules, read-only static snapshots, egress through an allowlisting proxy on the egress gateway, and the API key on the egress gateway only (resolved Dec 2026; see Deployment and security).
 - [ ] What is the "VM network" on which inference was described as listening? No VM network exists on the trial host today; the doc's rule (no trial or baseline on any network that reaches vLLM except through the metering proxy) holds either way.
 - [ ] Confirm that rootless Podman launched from the harness's system unit places containers under `quarry`'s user manager (it likely needs `DBUS_SESSION_BUS_ADDRESS` set), and that `newuidmap` is setuid on the install.
+- [x] Is the harness build gated by a calendar tripwire? No: the twelve-week tripwire is removed; the build proceeds in dependency order with exit criteria per step (resolved Dec 2026; see Build order).
+- [x] How are trial outcomes recorded? As two fields, `stop_reason` and `verdict`; final verification runs after early stops; `gave_up` is detected from empty finishes and consecutive no-action responses (resolved Dec 2026; see Outcomes).
+- [x] When does the gaming detector run? In-loop on every applied change, and over the final diff in parallel with final verification (resolved Dec 2026; see Gaming detector).
+- [x] What happens to `harness_error` trials? Excluded, preserved for study, not rerun mid-campaign; a pre-registered rate threshold pauses the campaign (resolved Dec 2026; see Outcomes).
+- [ ] What `harness_error` rate threshold pauses a campaign, and is K = 3 for `gave_up` right once real no-action rates are seen?
 - [ ] Does vLLM offer a batch-invariant serving mode that would allow concurrent measured trials without changing outputs, and is the throughput gain worth the validation cost?

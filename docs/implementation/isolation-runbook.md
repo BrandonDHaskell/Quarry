@@ -344,6 +344,8 @@ Add them back for any Quarry unit that does not start containers (scoring prep, 
 
 Any packet sent by a process owned by `quarry`, by its sub-UID range, or by `quarry-xfer` may go to loopback or to the egress proxy, and nothing else; every other attempt is logged and dropped. The sub-UID range matters: a process that escapes a container runs as a sub-UID in the host network namespace, and a rule naming only `quarry` would not match it.
 
+> **Don't run this step as written.** Debian's default `/etc/nftables.conf` begins with `flush ruleset`, so loading or reloading it also erases firewall rules added by Docker, Tailscale and other software. Stage 2 of the [build plan](build-plan/stage-2-sandbox.md) replaces it with a service that loads only Quarry's table.
+
 `/etc/nftables.d/quarry.nft`, included from `/etc/nftables.conf`:
 
 ```

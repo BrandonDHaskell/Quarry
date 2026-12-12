@@ -21,7 +21,11 @@ rustc-ice-*.txt
 #  be found at https://github.com/github/gitignore/blob/main/Global/JetBrains.gitignore
 #  and can be added to the global gitignore or merged into this file.  For a more nuclear
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
-#.idea/
+.idea/
 
 # Site-specific setup (host names, devices, local paths); kept out of version control
 docs/implementation/site/
+
+# Private Claude Code notes and settings for one machine
+CLAUDE.local.md
+.claude/settings.local.json
