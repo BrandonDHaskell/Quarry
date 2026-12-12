@@ -19,9 +19,9 @@ It needs no host changes.
 
 **Automatic checks**
 - [x] Add `rust-toolchain.toml` at the repo root, pinning the Rust version so GitHub and local results match.
-- [ ] Add a GitHub Actions workflow for PRs and `main`. Run the formatting, Clippy and test commands from `CLAUDE.md`.
-- [ ] Check shell scripts with ShellCheck, and check that links between documents work.
-- [ ] Secure the workflow: use the `pull_request` trigger, read-only access, no secrets, no saved Git credentials, a time limit, and actions pinned by commit.
+- [x] Add a GitHub Actions workflow for PRs and `main`. Run the formatting, Clippy and test commands from `CLAUDE.md`.
+- [x] Check shell scripts with ShellCheck, and check that links between documents work.
+- [x] Secure the workflow: use the `pull_request` trigger, read-only access, no secrets, no saved Git credentials, a time limit, and actions pinned by commit.
 
 **Harness package**
 - [x] Set `publish = false` and the Apache-2.0 license in `Cargo.toml`, so it can't be published to crates.io by accident.
@@ -33,7 +33,7 @@ It needs no host changes.
 
 **Review and merge**
 - [x] Review the chat code and model server script for bugs, and fix what matters. Nobody has reviewed them yet.
-- [ ] With approval, push `feat/harness-core` and open the PR.
+- [x] With approval, push `feat/harness-core` and open the PR.
 - [ ] Maintainer: review and merge with a merge commit, as for PR #1.
 
 **After the first checks have run**
@@ -64,3 +64,4 @@ Tools for Qwen, containers, host changes, and the Docker fix.
 - **Link check is a small offline script** (`scripts/check-links.py`), not `lychee`. It checks relative links between tracked Markdown files, including `#anchors`, and skips web links so results don't depend on other sites. The maintainer approved this.
 - **Private names:** the list is `site/private-names.txt`, and `site/check-private.sh` scans the diff against `origin/main`, commit messages, author addresses, tracked files and file names. Run it before every push.
 - **Review, December 11, 2026:** fixed three things, with tests where there is logic: a chunk with both `reasoning` and `reasoning_content` failed to parse, empty piped input sent a blank prompt, and reasoning cut off with no answer left its line unterminated. The missing read timeout and Ctrl-C losing the conversation are deferred to Stage 1 and recorded there. `serve-qwen.sh` had no bugs.
+- **First CI run, PR #2:** both jobs passed without a model server. The Rust job installed 1.100.1 from `rust-toolchain.toml` and ran 11 tests. ShellCheck 0.9.0 checked `serve-qwen.sh`.
