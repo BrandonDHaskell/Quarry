@@ -41,38 +41,38 @@ All are settings, and each run records the ones it used.
 ## Work items
 
 **Model client**
-- [ ] Send tool definitions, and assemble tool calls that arrive in pieces. One reply can hold several calls.
-- [ ] Add tool calls and results to the message history, keeping Qwen's earlier reasoning.
-- [ ] Send the temperature, seed and reply length explicitly, instead of relying on the server's defaults.
-- [ ] Stop waiting if the server goes silent or the run's time is up. Today the client can wait forever.
-- [ ] Retry connection failures up to three attempts, then stop as `harness_error`.
-- [ ] Build a scripted fake server, so tests don't need Qwen.
+- [x] Send tool definitions, and assemble tool calls that arrive in pieces. One reply can hold several calls.
+- [x] Add tool calls and results to the message history, keeping Qwen's earlier reasoning.
+- [x] Send the temperature, seed and reply length explicitly, instead of relying on the server's defaults.
+- [x] Stop waiting if the server goes silent or the run's time is up. Today the client can wait forever.
+- [x] Retry connection failures up to three attempts, then stop as `harness_error`.
+- [x] Build a scripted fake server, so tests don't need Qwen.
 
 **Tools**
-- [ ] Add `view_file` and `search`, limited to the chosen folder.
-- [ ] Cap each result's size and say when text was cut.
-- [ ] Return unknown tools, bad arguments and failed calls to Qwen as errors, without crashing.
-- [ ] Handle binary files, invalid text and very long lines.
+- [x] Add `view_file` and `search`, limited to the chosen folder.
+- [x] Cap each result's size and say when text was cut.
+- [x] Return unknown tools, bad arguments and failed calls to Qwen as errors, without crashing.
+- [x] Handle binary files, invalid text and very long lines.
 - [ ] Install ripgrep in the GitHub checks.
 
 **Agent loop**
-- [ ] Add `harness agent`, with the limits above.
-- [ ] Keep the instructions to Qwen in a file in the repo, not inside the code.
-- [ ] Remind Qwen after a reply with no tool call; stop as `gave_up` after three in a row.
-- [ ] Treat a reply cut off by its length limit separately from one with no tool call: tell Qwen it was cut off.
-- [ ] Stop before a request that wouldn't fit in the model's context.
-- [ ] Record why each run stopped: `finished`, `gave_up`, `budget_exhausted` (with which limit) or `harness_error`.
+- [x] Add `harness agent`, with the limits above.
+- [x] Keep the instructions to Qwen in a file in the repo, not inside the code.
+- [x] Remind Qwen after a reply with no tool call; stop as `gave_up` after three in a row.
+- [x] Treat a reply cut off by its length limit separately from one with no tool call: tell Qwen it was cut off.
+- [x] Stop before a request that wouldn't fit in the model's context.
+- [x] Record why each run stopped: `finished`, `gave_up`, `budget_exhausted` (with which limit) or `harness_error`.
 
 **Event log**
-- [ ] Write one JSONL file per run under `~/.local/state/quarry/runs/`, readable only by its owner. Keep logs until the maintainer deletes them.
-- [ ] Start with the run's settings: question, folder, model, instructions, limits, sampling settings and harness version.
-- [ ] Use the design's event names. Give each event a format version, run ID, step, both timestamps and token counts.
-- [ ] Save each event as it happens, so an interrupted run leaves a usable log.
+- [x] Write one JSONL file per run under `~/.local/state/quarry/runs/`, readable only by its owner. Keep logs until the maintainer deletes them.
+- [x] Start with the run's settings: question, folder, model, instructions, limits, sampling settings and harness version.
+- [x] Use the design's event names. Give each event a format version, run ID, step, both timestamps and token counts.
+- [x] Save each event as it happens, so an interrupted run leaves a usable log.
 
 **Model server start-up** (found in Stage 0)
-- [ ] `serve-qwen.sh start` removes a stopped `quarry-vllm` container, and refuses if one is running.
-- [ ] `serve-qwen.sh start` waits until the server answers, or reports that it stopped.
-- [ ] When the server can't be reached, the harness says it may still be loading.
+- [x] `serve-qwen.sh start` removes a stopped `quarry-vllm` container, and refuses if one is running.
+- [x] `serve-qwen.sh start` waits until the server answers, or reports that it stopped.
+- [x] When the server can't be reached, the harness says it may still be loading.
 
 ## Design
 
@@ -118,3 +118,8 @@ The questions and expected answers are written, and approved by the maintainer, 
 - **Sampling:** the model's own default temperature is 1.0, so answers vary between runs. That's why each question is asked twice.
 - **Ripgrep:** use the installed program, not a Rust library, because Stage 3 will run the same program inside the sandbox.
 - **From the Stage 0 review:** the missing read timeout is the "server goes silent" work item above. Separately, Ctrl-C during a reply ends `harness chat` and loses the conversation, because only the line editor handles it. An agent run must instead stop cleanly and save its event log, so give the agent loop its own interrupt handling. *Decided:* no signal handling yet (see Design); a log with no `stop` event marks an interrupted run.
+- **Sampling:** the agent sends Qwen4's recommended thinking-mode settings: temperature 1.0, top_p 0.95, top_k 20, min_p 0. The seed is new each run unless `--seed` is given, and is recorded.
+- **Harness version:** `build.rs` records the Git commit, with `-dirty` if tracked files had uncommitted changes, and each log's `settings` event carries it.
+- **Event names:** the design's names where it has one (`request`, `response`, `retry`, `tool_call`, `tool_result`, `no_action_response`, `no_action_reminder`). Added: `settings` (the run's settings), `model` (the model and its context size), `cut_off_reminder`, `context_check`, and `stop` (the stop reason). A request event holds only the messages added since the last request; the log rebuilds the full conversation from them.
+- **Files Git ignores:** `search` skips them, as ripgrep does by default, but `view_file` reads them if asked for one by path. They aren't secret in `polyfetch`, so this is allowed; revisit for other folders.
+- **`serve-qwen.sh`, tested December 12, 2026:** a stopped container was replaced and the script waited until the server answered; with the server running, `start` refused and left it alone.
