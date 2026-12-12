@@ -2,14 +2,18 @@
 
 use std::error::Error;
 use std::io::{self, IsTerminal, Write};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustyline::error::ReadlineError;
 use rustyline::{Cmd, Config, DefaultEditor, KeyCode, KeyEvent, Modifiers};
 
-use crate::inference::{Client, Message, Piece, Reply, Role};
+use crate::inference::{Client, Message, Piece, Reply, Request, Role};
+use crate::screen;
 
-const EFFORTS: [&str; 4] = ["off", "low", "high", "xhigh"];
+pub const EFFORTS: [&str; 4] = ["off", "low", "high", "xhigh"];
+/// How long the server may send nothing before a reply is abandoned. Reading
+/// a very long prompt is the slowest quiet stretch.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Options {
@@ -47,7 +51,7 @@ impl Options {
     }
 }
 
-fn parse_effort(level: &str) -> Result<String, String> {
+pub fn parse_effort(level: &str) -> Result<String, String> {
     if EFFORTS.contains(&level) {
         Ok(level.to_owned())
     } else {
@@ -160,11 +164,8 @@ struct Chat<'a> {
 
 impl<'a> Chat<'a> {
     fn start(options: &'a Options) -> Result<Self, Box<dyn Error>> {
-        let client = Client::new(&options.url);
-        let model = match &options.model {
-            Some(model) => model.clone(),
-            None => client.first_model()?,
-        };
+        let client = Client::new(&options.url, IDLE_TIMEOUT);
+        let model = client.model(options.model.as_deref())?.id;
         Ok(Self {
             client,
             model,
@@ -180,9 +181,8 @@ impl<'a> Chat<'a> {
         match turn(&self.client, &self.model, &self.history, &self.effort, show) {
             Ok(reply) => {
                 self.history.push(Message {
-                    role: Role::Assistant,
-                    content: reply.content,
                     reasoning: reply.reasoning,
+                    ..Message::new(Role::Assistant, reply.content)
                 });
                 Ok(())
             }
@@ -216,12 +216,20 @@ fn turn(
     let start = Instant::now();
     let mut first_piece = None;
     let mut in_reasoning = false;
-    let result = client.chat(model, history, effort, |piece| {
+    let request = Request {
+        model,
+        messages: history,
+        effort,
+        tools: None,
+        sampling: None,
+        deadline: None,
+    };
+    let result = client.chat(&request, |piece| {
         first_piece.get_or_insert_with(|| start.elapsed());
         match piece {
             Piece::Reasoning(text) => {
                 if show_reasoning {
-                    eprint!("{dim}{text}{plain}");
+                    eprint!("{dim}{}{plain}", screen::clean(text));
                     in_reasoning = true;
                 }
             }
@@ -230,7 +238,7 @@ fn turn(
                     eprintln!("\n");
                     in_reasoning = false;
                 }
-                print!("{text}");
+                print!("{}", screen::clean(text));
                 // A closed stdout surfaces on the next print; nothing to do here.
                 let _ = io::stdout().flush();
             }
