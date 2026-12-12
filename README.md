@@ -6,7 +6,7 @@ Quarry runs a local Qwen4 model as a C++ coding agent inside a sandbox, and will
 
 ## Status
 
-Early. Qwen4 runs locally, and `harness chat` can talk to it. The agent has no tools yet. The [build plan](docs/implementation/build-plan/overview.md) lists the stages and where each one stands, and the [harness design](docs/implementation/harness-design.md) describes the full system.
+Early. Qwen4 runs locally. `harness chat` talks to it, and `harness agent` lets it answer questions about one folder by reading and searching it, without changing anything. It can't edit code or run commands yet. The [build plan](docs/implementation/build-plan/overview.md) lists the stages and where each one stands, and the [harness design](docs/implementation/harness-design.md) describes the full system.
 
 ## How to run
 
@@ -15,7 +15,7 @@ You need Docker with the NVIDIA Container Toolkit, a GPU with 96 GB of memory (`
 Start the model server. It listens on `127.0.0.1:8000` only, and reads weights from `$QUARRY_MODELS` (default `~/models`):
 
 ```bash
-scripts/serve-qwen.sh start           # BF16, longest context that fits
+scripts/serve-qwen.sh start           # BF16, longest context that fits; waits until ready
 scripts/serve-qwen.sh start --trial   # 256K context, less GPU memory
 scripts/serve-qwen.sh status          # also: logs, stop
 ```
@@ -28,6 +28,14 @@ harness/target/release/harness chat --hide-reasoning
 ```
 
 Run `harness chat --help` for options. In a chat, `/effort LEVEL` changes reasoning effort, `/reset` clears the conversation, and Ctrl-D exits.
+
+Ask a question about a folder. The agent needs [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) on `PATH`:
+
+```bash
+harness/target/release/harness agent --root PATH/TO/PROJECT "How does the client limit concurrency?"
+```
+
+The answer goes to standard output, with the files and lines it relies on. Progress and the path of the run's log go to standard error. Each run writes one JSONL log, readable only by you, under `$XDG_STATE_HOME/quarry/runs/` (default `~/.local/state/quarry/runs/`). Run `harness --help` for the limits you can set.
 
 ## License
 
