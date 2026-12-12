@@ -2,7 +2,7 @@
 
 **Goal:** Qwen fixes a real `polyfetch` bug inside the sandbox, and a separate check confirms the fix.
 
-**Status:** Not started
+**Status:** In progress
 
 **Needs:** Stage 2 finished.
 
@@ -24,16 +24,16 @@ The maintainer's account is in the `docker` group, which effectively gives it ro
 Docker itself stays. Only the account's password-free access to it goes away.
 
 **Claude prepares**
-- [ ] A system service for the model server, matching `scripts/serve-qwen.sh`: the same pinned image, model, memory fix and options, with both its chat and trial modes. Add the CPU cores the design reserves for it. It doesn't start at boot.
-- [ ] No network for the model server's container. Try this first: give it no network, have it listen on a local socket file, and have a small system service pass `127.0.0.1:8000` through to it. If that fails, use a firewall rule.
-- [ ] A list of everything else that uses Docker, and how each will run afterwards.
-- [ ] Exact commands for the change, for checking it and for undoing it.
-- [ ] After the change: update `scripts/serve-qwen.sh` and the project instructions, and change Docker from "ask" to "deny" in `.claude/settings.json`.
+- [x] A system service for the model server, matching `scripts/serve-qwen.sh`: the same pinned image, model, memory fix and options, with both its chat and trial modes. Add the CPU cores the design reserves for it. It doesn't start at boot.
+- [x] No network for the model server's container. Try this first: give it no network, have it listen on a local socket file, and have a small system service pass `127.0.0.1:8000` through to it. If that fails, use a firewall rule.
+- [x] A list of everything else that uses Docker, and how each will run afterwards.
+- [x] Exact commands for the change, for checking it and for undoing it.
+- [x] After the change: update `scripts/serve-qwen.sh` and the project instructions, and change Docker from "ask" to "deny" in `.claude/settings.json`.
 
 **The maintainer runs**
-- [ ] Install the service, and confirm chat works through it.
-- [ ] Remove the account from the `docker` group, then reboot. Sessions already open keep the old access.
-- [ ] Check the result:
+- [x] Install the service, and confirm chat works through it.
+- [x] Remove the account from the `docker` group, then reboot. Sessions already open keep the old access.
+- [x] Check the result:
   - `id -nG` doesn't list `docker`, and `docker ps` is refused.
   - Chat works, and only on this machine.
   - The model server's container can't reach the internet.
@@ -137,3 +137,10 @@ If all three attempts fail, stop and review the logs with the maintainer before 
   - The model server's container can reach the internet.
   - Both bugs are real. The first was reproduced directly, and the second by limiting the program's memory.
   - vLLM can listen on a socket file, so running it without a network looks possible. This hasn't been tested.
+- **Model server service, December 12, 2026:**
+  - `quarry-vllm@.service` has four modes, `bf16`, `fp8`, `bf16-trial` and `fp8-trial`, matching `serve-qwen.sh`'s options. Its start script, `/usr/local/libexec/quarry-vllm-run`, holds the pinned image and every vLLM option, so there's one copy. The weights folder is set in `/etc/quarry/vllm.env`, which keeps the maintainer's home path out of Git.
+  - The container runs with `--network=none` and vLLM listens on `/run/quarry-vllm/vllm.sock` (`--uds`, present in the pinned image). `quarry-vllm-proxy.socket` listens on `127.0.0.1:8000` and starts `systemd-socket-proxyd`, which forwards to the socket file. The proxy has no network of its own (`PrivateNetwork=yes`), no capabilities, and may create only Unix sockets. A test under the maintainer's user manager, with the same restrictions and a stand-in HTTP server on a socket file, passed.
+  - vLLM is pinned to physical cores 0 to 3 (CPUs 0-3 and 16-19), leaving 12 cores for trials. The design asks for separate cores but doesn't give a number.
+- **Password-free start and stop, December 12, 2026:** the maintainer asked how to live with `sudo docker`. `model-server.sh` writes `/etc/sudoers.d/quarry-vllm`, which lets the operator run exactly eight commands without a password: `systemctl start` and `stop` for each mode's unit. Each is listed in full, because a sudoers wildcard such as `quarry-vllm@*` also matches extra arguments, which would allow starting or stopping any unit. The file is checked with `visudo` before it's installed, and `check` refuses anything broader. Other Docker projects use `sudo docker`; rootless Docker is the fallback. The egress gateway isn't needed for this: the `docker` group is a local problem.
+- **Who uses Docker:** the list is in `site/docker-users.md` (private). Everything else on the host becomes `sudo docker`. `agentic-dev-pipeline`'s wrapper targets a separate VM and isn't installed here, and the host has only the maintainer's account and `quarry`, so no other account is affected.
+- **Docker fix done, December 12, 2026:** the service was installed, chat worked through it, and after the group change and a reboot `id -nG` lists no `docker` and `docker ps` is refused. `model-server.sh check` passed: port 8000 listens on `127.0.0.1` only, the container's network is `none`, it can't reach 1.1.1.1, and it runs on CPUs 0-3 and 16-19. `--uds` works with the Rust frontend. A 461-token reply took 3.1 seconds including the prompt, about 148 tokens/s, close to the earlier 166, so the pinning costs little. Claude's settings now deny Docker, and `serve-qwen.sh start` and `stop`, which use `sudo`.

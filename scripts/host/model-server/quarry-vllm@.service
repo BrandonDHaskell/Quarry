@@ -1,0 +1,17 @@
+# Quarry's model server. One instance at a time: bf16, fp8, bf16-trial or
+# fp8-trial. Not started at boot. Installed by scripts/host/model-server.sh.
+[Unit]
+Description=Quarry model server (%i)
+After=docker.service
+Requires=docker.service
+Wants=quarry-vllm-proxy.socket
+
+[Service]
+EnvironmentFile=/etc/quarry/vllm.env
+# Holds vLLM's socket file; emptied on every start.
+RuntimeDirectory=quarry-vllm
+RuntimeDirectoryMode=0700
+ExecStart=/usr/local/libexec/quarry-vllm-run %i
+# docker run passes SIGTERM to vLLM; this removes the container if it lingers.
+ExecStopPost=-/usr/bin/docker rm -f quarry-vllm
+TimeoutStopSec=120

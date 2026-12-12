@@ -1,27 +1,27 @@
 #!/usr/bin/env bash
-# Serve Qwen4-35B-A3B with vLLM on loopback, for model testing only.
-# Measured trials use the root-managed unit described in the isolation runbook.
+# Starts and stops the model server, Qwen4-35B-A3B under vLLM. It runs as the
+# system service quarry-vllm@MODE, installed by scripts/host/model-server.sh:
+# a container with no network, reached on 127.0.0.1:8000 only. Starting and
+# stopping use sudo, which model-server.sh allows without a password; logs
+# need sudo; status doesn't.
 set -euo pipefail
 
-NAME=quarry-vllm
-MODELS=${QUARRY_MODELS:-$HOME/models}
-PORT=${QUARRY_VLLM_PORT:-8000}
-# vllm/vllm-openai:qwen4, pinned: Qwen4 needs vLLM >= 0.36, which is unreleased.
-IMAGE=${QUARRY_VLLM_IMAGE:-vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286}
+PORT=8000
 
 usage() { echo "usage: $0 start [bf16|fp8] [--trial] | stop | logs | status" >&2; exit 2; }
 
-state() { docker inspect --format '{{.State.Status}}' "$NAME" 2>/dev/null || true; }
+running() {
+  systemctl list-units --plain --no-legend --state=active 'quarry-vllm@*.service' | awk '{print $1}'
+}
 
-# Loading takes minutes, and until it finishes Docker accepts connections on the
-# port and then resets them, so wait for the API itself to answer.
+# Loading takes minutes, and until it finishes the port accepts connections
+# and then closes them, so wait for the API itself to answer.
 wait_ready() {
-  local deadline=$((SECONDS + 3600)) now
+  local unit=$1 deadline=$((SECONDS + 3600))
   echo "waiting for the model server to load (Ctrl-C stops waiting, not the server)" >&2
   until curl --silent --fail --max-time 5 --output /dev/null "http://127.0.0.1:$PORT/v1/models"; do
-    now=$(state)
-    if [[ $now != running ]]; then
-      echo "the model server stopped (${now:-removed}); see: $0 logs" >&2
+    if ! systemctl is-active --quiet "$unit"; then
+      echo "the model server stopped; see: $0 logs" >&2
       exit 1
     fi
     if ((SECONDS >= deadline)); then
@@ -34,58 +34,39 @@ wait_ready() {
 }
 
 start() {
-  local precision=bf16 dir arg
-  # Chat: all the context that fits, up to the model's 1M tokens.
-  local context=(--max-model-len auto)
+  local precision=bf16 suffix="" arg unit now
   for arg in "$@"; do
     case $arg in
       bf16 | fp8) precision=$arg ;;
-      # Trials: 256K tokens, with a 6 GiB KV cache (256K needs about 5.3 GiB).
-      --trial) context=(--max-model-len 262144 --kv-cache-memory-bytes 6G) ;;
+      # Trials: 256K tokens and a small KV cache. Chat: all the context that fits.
+      --trial) suffix=-trial ;;
       *) usage ;;
     esac
   done
-  case $precision in
-    bf16) dir=Qwen4-35B-A3B-BF16 ;;
-    fp8) dir=Qwen4-35B-A3B-FP8 ;;
-  esac
-  [[ -f $MODELS/$dir/config.json ]] || { echo "no model at $MODELS/$dir" >&2; exit 1; }
-
-  case $(state) in
-    "") ;;
-    running) echo "$NAME is already running; use: $0 stop" >&2; exit 1 ;;
-    # A stopped container from an earlier start would block the name. Its logs
-    # are kept until this point so a failed start can still be read.
-    *) docker rm "$NAME" >/dev/null ;;
-  esac
-
-  # No --rm, so the logs of a failed start survive until the next start or stop.
-  # PYTORCH_ALLOC_CONF stops PyTorch rounding the 38 GB host-memory n-gram table
-  # up to 64 GB (it rounds pinned allocations to a power of two by default).
-  # The published port must stay on 127.0.0.1: Docker bypasses host input rules.
-  docker run -d --name "$NAME" \
-    --gpus all --shm-size=8g \
-    --cap-drop=ALL --security-opt=no-new-privileges \
-    -p "127.0.0.1:$PORT:8000" \
-    -v "$MODELS/$dir:/model:ro" \
-    -v quarry-vllm-cache:/root/.cache \
-    -e HF_HUB_OFFLINE=1 -e VLLM_NO_USAGE_STATS=1 \
-    -e PYTORCH_ALLOC_CONF=pinned_max_round_threshold_mb:1024 \
-    -e VLLM_USE_RUST_FRONTEND=1 -e VLLM_ENGINE_READY_TIMEOUT_S=3600 \
-    "$IMAGE" /model \
-    --served-model-name "qwen4-$precision" \
-    --trust-remote-code \
-    "${context[@]}" --max-num-seqs 1 \
-    --enable-prefix-caching \
-    --disable-flashinfer-autotune \
-    --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4
-  wait_ready
+  unit=quarry-vllm@$precision$suffix.service
+  now=$(running)
+  if [[ -n $now ]]; then
+    echo "$now is already running; use: $0 stop" >&2
+    exit 1
+  fi
+  sudo systemctl start "$unit"
+  wait_ready "$unit"
 }
 
 case ${1:-} in
   start) shift; start "$@" ;;
-  stop) docker rm -f "$NAME" ;;
-  logs) docker logs -f "$NAME" ;;
-  status) docker ps -a --filter "name=^$NAME\$" ;;
+  stop)
+    # One unit at a time, by full name: the sudo rule allows nothing broader.
+    for unit in $(running); do sudo systemctl stop "$unit"; done
+    ;;
+  logs) sudo journalctl --follow --unit 'quarry-vllm@*.service' ;;
+  status)
+    systemctl list-units --all --no-pager 'quarry-vllm@*.service' 'quarry-vllm-proxy.*'
+    if curl --silent --fail --max-time 5 --output /dev/null "http://127.0.0.1:$PORT/v1/models"; then
+      echo "API: answering on 127.0.0.1:$PORT"
+    else
+      echo "API: not answering on 127.0.0.1:$PORT"
+    fi
+    ;;
   *) usage ;;
 esac

@@ -12,7 +12,13 @@ Early. Qwen4 runs locally. `harness chat` talks to it, and `harness agent` lets 
 
 You need Docker with the NVIDIA Container Toolkit, a GPU with 96 GB of memory (`--trial` mode uses about 76 GiB), the Qwen4-35B-A3B weights, and Rust through [rustup](https://rustup.rs/) (`rust-toolchain.toml` picks the version).
 
-Start the model server. It listens on `127.0.0.1:8000` only, and reads weights from `$QUARRY_MODELS` (default `~/models`):
+The model server runs as a system service, so using it doesn't need the `docker` group. Its container has no network; a small proxy makes it reachable on `127.0.0.1:8000` only. Install it once, with the folder that holds the weights:
+
+```bash
+sudo scripts/host/model-server.sh install ~/models "$USER"
+```
+
+Then start it. Starting and stopping use `sudo`, which the install allows without a password for these commands only:
 
 ```bash
 scripts/serve-qwen.sh start           # BF16, longest context that fits; waits until ready

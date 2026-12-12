@@ -1,0 +1,72 @@
+#!/bin/bash
+# Runs the model server in the foreground for quarry-vllm@MODE.service.
+# Installed as /usr/local/libexec/quarry-vllm-run by model-server.sh.
+#
+#   quarry-vllm-run MODE           MODE: bf16, fp8, bf16-trial or fp8-trial
+#   quarry-vllm-run --print MODE   print the docker command instead
+#
+# The container has no network. vLLM listens on a socket file in
+# /run/quarry-vllm, and quarry-vllm-proxy.socket passes 127.0.0.1:8000 to it.
+# Settings come from /etc/quarry/vllm.env (QUARRY_MODELS, QUARRY_VLLM_CPUS).
+set -euo pipefail
+
+print=false
+if [ "${1:-}" = --print ]; then print=true; shift; fi
+mode=${1:?usage: quarry-vllm-run [--print] bf16|fp8|bf16-trial|fp8-trial}
+
+name=quarry-vllm
+# vllm/vllm-openai:qwen4, pinned: Qwen4 needs vLLM >= 0.36, which is unreleased.
+image=vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286
+models=${QUARRY_MODELS:?set QUARRY_MODELS in /etc/quarry/vllm.env}
+# Whole physical cores, kept apart from the cores trials use.
+cpus=${QUARRY_VLLM_CPUS:-0-3,16-19}
+socket_dir=/run/quarry-vllm
+
+case $mode in
+  bf16 | bf16-trial) dir=Qwen4-35B-A3B-BF16 precision=bf16 ;;
+  fp8 | fp8-trial) dir=Qwen4-35B-A3B-FP8 precision=fp8 ;;
+  *) echo "unknown mode: $mode" >&2; exit 2 ;;
+esac
+case $mode in
+  # Trials: 256K tokens, with a 6 GiB KV cache (256K needs about 5.3 GiB).
+  *-trial) context=(--max-model-len 262144 --kv-cache-memory-bytes 6G) ;;
+  # Chat: all the context that fits, up to the model's 1M tokens.
+  *) context=(--max-model-len auto) ;;
+esac
+
+# PYTORCH_ALLOC_CONF stops PyTorch rounding the 38 GB host-memory n-gram table
+# up to 64 GB (it rounds pinned allocations to a power of two by default).
+command=(docker run --rm --name "$name"
+  --network=none
+  --gpus all --shm-size=8g --cpuset-cpus "$cpus"
+  --cap-drop=ALL --security-opt=no-new-privileges
+  -v "$models/$dir:/model:ro"
+  -v quarry-vllm-cache:/root/.cache
+  -v "$socket_dir:/run/vllm"
+  -e HF_HUB_OFFLINE=1 -e VLLM_NO_USAGE_STATS=1
+  -e PYTORCH_ALLOC_CONF=pinned_max_round_threshold_mb:1024
+  -e VLLM_USE_RUST_FRONTEND=1 -e VLLM_ENGINE_READY_TIMEOUT_S=3600
+  "$image" /model
+  --uds /run/vllm/vllm.sock
+  --served-model-name "qwen4-$precision"
+  --trust-remote-code
+  "${context[@]}" --max-num-seqs 1
+  --enable-prefix-caching
+  --disable-flashinfer-autotune
+  --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4)
+
+if $print; then
+  printf '%q ' "${command[@]}"
+  echo
+  exit 0
+fi
+
+[ -f "$models/$dir/config.json" ] || { echo "no model at $models/$dir" >&2; exit 1; }
+# One model server at a time: refuse if another mode is running, and clear a
+# stopped container left from an earlier start.
+case $(docker inspect --format '{{.State.Status}}' "$name" 2>/dev/null || true) in
+  "") ;;
+  running) echo "$name is already running; stop it first" >&2; exit 1 ;;
+  *) docker rm "$name" >/dev/null ;;
+esac
+exec "${command[@]}"
