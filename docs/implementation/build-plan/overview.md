@@ -10,7 +10,7 @@ This is the order for building Quarry. The goal of the early stages is a working
 | [1. Read-only agent](stage-1-read-only-agent.md) | Let Qwen read and search one folder to answer questions | Done |
 | [2. Sandbox](stage-2-sandbox.md) | Build the locked-down container that agent code will run in | Done |
 | [3. Coding agent](stage-3-coding-agent.md) | Secure Docker access, then let Qwen edit, build and test code | Done |
-| [4. Parallel agents](stage-4-parallel-agents.md) | Run two, then four, agents that can't affect each other | Not started |
+| [4. Parallel agents](stage-4-parallel-agents.md) | Run two, then four, agents that can't affect each other | In progress |
 | [5. LibreOffice](stage-5-libreoffice.md) | Work on a very large C++ project | Not started |
 | [6. Benchmark](stage-6-benchmark.md) | Measure which harness choices help | Not started |
 
@@ -21,7 +21,7 @@ Stages run in order. A stage starts once the previous one's "Done when" checks p
 ## Rules for every stage
 
 1. **Claude writes code; the maintainer operates the host.** Claude never uses `quarry` or makes host changes.
-2. **Qwen's code runs only as `quarry`, started by the maintainer.** Claude may test the sandbox under the maintainer's account, using only fixed, harmless commands Claude wrote.
+2. **Qwen's code runs only as `quarry`, started by the maintainer.** Claude may test the sandbox under the maintainer's account, using only fixed commands Claude wrote.
 3. **The isolation runbook's full checklist passes before Qwen runs any code.** That is the gate between Stages 2 and 3.
 4. **Quarry never works on its own code.** The Quarry repo isn't given to an agent.
 5. **Each agent gets its own sandbox**, even when agents work on unrelated tasks.
@@ -67,7 +67,7 @@ Anything not listed here should follow the design doc and the [isolation runbook
 | A working agent comes first | Benchmark formats come first | The maintainer wants something usable soon |
 | The Docker fix is in Stage 3 | It's done before building starts | The maintainer chose this; no Qwen code runs before it |
 | Stage 1 runs under the maintainer's account | The harness runs as `quarry` | Qwen can only read one folder and can't run code |
-| Tests may run containers under the maintainer's account | Agent containers belong to `quarry` | Only harmless commands Claude wrote; the full check still runs as `quarry` |
+| Tests may run containers under the maintainer's account | Agent containers belong to `quarry` | Only fixed commands Claude wrote; the full check still runs as `quarry` |
 | The metering proxy waits until Stage 6 | Every model call goes through it | Simple limits are enough until benchmarking |
 | LibreOffice comes before KDE for the first large project | KDE comes first | The maintainer chose this; the benchmark still starts with KDE |
 | The first experiment skips `L1` to `L3` and OpenHands | They're built before the first experiment | It doesn't need them |
@@ -77,3 +77,4 @@ Anything not listed here should follow the design doc and the [isolation runbook
 | Results are exported as a patch file and report | Results are exported as a Git branch | The maintainer reads the patch before any Git command uses it |
 | The model server has no network at all | It runs on Docker's normal network | It runs code shipped with the model |
 | Each parallel agent has its own host user | All agents use the same one | Agents running together must not reach each other's files |
+| A run that uses Qwen refuses to start while the desktop is active or another account lingers | The run manifest records the active systemd target | Recording alone didn't prevent a mistake in Stage 3 |

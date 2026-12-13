@@ -18,6 +18,8 @@ task options:
     --export DIR      also copy the log, diff and report to DIR/TASK/RUN,
                       readable by DIR's group
     --replay FILE     scripted replies instead of a model (checks only)
+  A run that uses the model refuses to start while graphical.target is
+  active or an account other than the harness's own has lingering on.
     --url URL, --model ID, --effort LEVEL, --seed N   as for agent
   Prints one line per tool call, then the stop reason, verdict and report.
   Exits with 0 when the run completed, whatever the verdict.";
@@ -81,6 +83,13 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
         tool_limits: crate::tools::Limits::default(),
         sandbox_limits: crate::sandbox::Limits::default(),
         retry_delay: Duration::from_secs(1),
+        // Scripted replies are fixed, so only a run that uses Qwen is held
+        // to the session rules.
+        session: if replay.is_some() {
+            super::session::Policy::RecordOnly
+        } else {
+            super::session::Policy::Enforce
+        },
         replay,
         export,
     }))

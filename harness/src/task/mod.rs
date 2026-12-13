@@ -12,6 +12,7 @@ mod gaming;
 mod results;
 #[cfg(test)]
 mod scripted;
+pub mod session;
 mod stuck;
 mod tools;
 mod verify;
@@ -362,6 +363,8 @@ pub struct Settings {
     /// After the run, copies of the log, diff and report go in a new folder
     /// here, readable by the folder's group.
     pub export: Option<PathBuf>,
+    /// Whether the host's session state may stop the run from starting.
+    pub session: session::Policy,
 }
 
 /// What a run produced.
@@ -420,6 +423,19 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
             .map_err(|e| format!("cannot write the log {}: {e}", log.path().display()))
     };
     write(&mut log, 0, "task", s.task.to_json())?;
+    let state = session::read();
+    write(&mut log, 0, "session", json!(state))?;
+    if s.session == session::Policy::Enforce {
+        let problems = session::problems(&state);
+        if !problems.is_empty() {
+            write(&mut log, 0, "refused", json!({"problems": problems}))?;
+            return Err(format!(
+                "refusing to start a run that uses Qwen (log: {}):\n  {}",
+                log.path().display(),
+                problems.join("\n  ")
+            ));
+        }
+    }
 
     let podman = Podman::find()?;
     let mut config = Config::new(&s.task.image, &s.task.source, &s.slot);

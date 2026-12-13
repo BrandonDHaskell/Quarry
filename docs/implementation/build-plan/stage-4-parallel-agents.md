@@ -2,7 +2,7 @@
 
 **Goal:** run two, then four, agents at once without letting them affect each other.
 
-**Status:** Not started
+**Status:** In progress
 
 **Needs:** Stage 3 finished.
 
@@ -26,7 +26,7 @@ the maintainer puts task files in the intake folder and starts the service
 
 Each agent has its own **slot**, which it gives up when its final check ends. A slot is a host user, a read-only copy of the source, and writable space for the agent and its final check.
 
-**Separate users:** agents in slots 1 to 4 run as container users 10001 to 10004, which become different users on the host. Each needs its own copy of the source, because an agent can't change files that belong to another user. On btrfs, a copy shares the original's disk space.
+**Separate users:** agents in slots 0 to 3 run as container users 10001 to 10004, which become different users on the host. Each needs its own copy of the source, because an agent can't change files that belong to another user. On btrfs, a copy shares the original's disk space.
 
 ## Starting limits
 
@@ -39,6 +39,10 @@ Stage 2 and 3 limits apply to each agent, with these changes:
 | Free memory needed to start another agent | That agent's limit, plus 8 GB to spare, plus whatever running agents may still use |
 
 ## Work items
+
+**0. Session checks (from Stage 3)**
+- [x] Record the active systemd target, the accounts with lingering on and the open login sessions in every run's log.
+- [x] Refuse to start a run that uses Qwen while the desktop is active or any account other than `quarry` has lingering on. Scripted replays may still run.
 
 **1. Separate the agents**
 - [ ] Give each slot its own user, source copies and writable space.
@@ -53,12 +57,13 @@ Stage 2 and 3 limits apply to each agent, with these changes:
 - [ ] If the model server stops working, stop the queue instead of failing every task.
 - [ ] If two tasks in a row end in `harness_error`, stop the queue.
 - [ ] Give the maintainer commands to see progress, stop one agent or stop everything. Stopping leaves no containers behind.
+- [ ] Stopping one agent first asks it to stop and report where it got to, then ends it if it hasn't finished within a grace period.
 
 **3. Share Qwen**
 - [ ] Add a parallel mode to the model server: four requests at once, 256K context, and the same memory chat mode uses now. That holds about four full conversations.
 - [ ] Make sure waiting for other agents isn't mistaken for a silent server.
 - [ ] Record how long each request waited.
-- [ ] Refuse to start a benchmark trial while other agents are running.
+- [ ] Hold a lock while agents run. Stage 6's trial command must take it, so a benchmark trial can't start beside them.
 
 **4. Several attempts at one task**
 - [ ] Give each attempt a different random seed, and no access to the others' work.
@@ -119,3 +124,16 @@ Qwen doesn't have to fix every bug here. This stage tests whether agents can run
   - With a different user, both were refused.
   - A different user couldn't change the shared source, but could change its own copy. That settles how source is shared.
 - **Memory:** 33 GB was free with Qwen loaded and several desktop programs open. Four agents at 8 GB each would leave almost nothing, so closing those programs, already required before a run, matters here too.
+- **Plan details approved** by the maintainer on December 12, 2026:
+  - **Session checks first.** Stage 3's attempt ran with lingering on by mistake. Recording the session state isn't enough to prevent that, so a run that uses Qwen refuses to start if the desktop (`graphical.target`) is active or another account lingers. The maintainer wants no cross-contamination.
+  - **Slots 0 to 3,** not 1 to 4, so slot 0 stays exactly as Stage 3 uses it: container user 10001, writable folder `upper/0`, source `snap/SHA`. The other slots use users 10002 to 10004, `upper/1` to `upper/3`, and their own source copies `snap/SHA-u10002` and so on: btrfs snapshots of the original, given to that user, then frozen read-only.
+  - **One process per agent:** the queue starts each agent as its own `harness task run`, so a crash ends only that agent.
+  - **The queue** is a service, `quarry-queue.service`, with the same settings as `quarry-task@`. It runs the task folders in `/home/quarry-intake/queue/` in name order and saves its state after every change. Progress goes to a status file in the export folder.
+  - **Stopping one agent:** the maintainer writes a stop request into the intake folder, which needs no `sudo`. The harness tells the agent to stop and report where it got to, gives it a short grace period to call `finish`, then ends it and removes its container. Any diff it leaves is still checked, as for a limit.
+  - **Waiting for the model:** with four agents a request may wait for the others. A request gets a longer timeout until its first token arrives, and the log records each wait.
+  - **Benchmark trials** don't exist until Stage 6. The queue holds a lock file now; the refusal itself is Stage 6's.
+  - **Several attempts:** each gets its own random seed, logged and sent to vLLM, and its own slot.
+  - **Rechecking:** after the maintainer accepts a diff, `harness task recheck` reruns only the final check for each waiting diff against a snapshot of the new commit.
+  - **The second task** for the test plan is Stage 3's spare bug: a very high `--concurrency` with no targets starts far too many threads and can crash. It gets a private hidden test, like the first.
+- **Session check, December 12, 2026 (tag `stage4-part0-1`):** inside the service, a scripted replay recorded the session state read as `quarry` with no errors (active targets, lingering accounts, login sessions) and ended `verified_success`. The real task, started with the desktop up, refused before starting a container or sending a model request, naming `graphical.target` and the operator's lingering. The refused run's log stays in `quarry`'s state folder; the journal shows the reasons.
+

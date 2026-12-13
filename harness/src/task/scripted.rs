@@ -166,6 +166,7 @@ fn setup(image: &str, script: Vec<Scripted>, flaky: bool) -> Setup {
         retry_delay: Duration::from_millis(10),
         replay: None,
         export: None,
+        session: super::session::Policy::RecordOnly,
     };
     settings.task.limits.agent.idle_timeout = Duration::from_secs(10);
     Setup {
