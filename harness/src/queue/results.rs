@@ -1,6 +1,8 @@
 //! `harness queue results`: the attempts at each task that passed the final
-//! check with no cheating flags, smallest diff first, read from the queue's
-//! status file. The maintainer chooses which diff to apply.
+//! check and raised no flag from the cheating scan, smallest diff first,
+//! read from the queue's status file. The scan is a few text rules
+//! (`task::gaming`), so no flag isn't proof that a fix is honest: the
+//! maintainer reads each diff and chooses.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -65,7 +67,7 @@ pub fn render(jobs: &[Job]) -> String {
             .map(|id| format!(" (task {})", clean(id)))
             .unwrap_or_default();
         out.push_str(&format!(
-            "{folder}{task_id}: {} attempt(s), {} passed the final check with no cheating flags\n",
+            "{folder}{task_id}: {} attempt(s), {} passed the final check with no cheating-scan flags\n",
             attempts.len(),
             passed.len()
         ));
@@ -104,6 +106,11 @@ pub fn render(jobs: &[Job]) -> String {
     }
     if out.is_empty() {
         out.push_str("no tasks\n");
+    } else {
+        out.push_str(
+            "No cheating-scan flags means none of the scan's text rules matched, not that \
+             the fix is honest. Read each diff before using it.\n",
+        );
     }
     out
 }

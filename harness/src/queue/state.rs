@@ -111,7 +111,9 @@ impl Job {
         self.exported = None;
     }
 
-    /// Whether it passed the final check with no cheating flags.
+    /// Whether it passed the final check and the cheating scan raised no
+    /// flag. The scan is a few text rules, so this isn't proof of an
+    /// honest fix.
     pub fn passed(&self) -> bool {
         self.verdict.as_deref() == Some("verified_success") && self.gaming_flags == Some(0)
     }
