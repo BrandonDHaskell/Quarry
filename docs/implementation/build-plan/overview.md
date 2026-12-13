@@ -9,12 +9,12 @@ This is the order for building Quarry. The goal of the early stages is a working
 | [0. Clean start](stage-0-clean-start.md) | Add automatic checks and merge the existing work | Done |
 | [1. Read-only agent](stage-1-read-only-agent.md) | Let Qwen read and search one folder to answer questions | Done |
 | [2. Sandbox](stage-2-sandbox.md) | Build the locked-down container that agent code will run in | Done |
-| [3. Coding agent](stage-3-coding-agent.md) | Secure Docker access, then let Qwen edit, build and test code | In progress |
+| [3. Coding agent](stage-3-coding-agent.md) | Secure Docker access, then let Qwen edit, build and test code | Done |
 | [4. Parallel agents](stage-4-parallel-agents.md) | Run two, then four, agents that can't affect each other | Not started |
 | [5. LibreOffice](stage-5-libreoffice.md) | Work on a very large C++ project | Not started |
 | [6. Benchmark](stage-6-benchmark.md) | Measure which harness choices help | Not started |
 
-**Already working:** Qwen4 runs locally. `harness chat` talks to it, and `harness agent` lets it answer questions about one folder by reading and searching it (10 of 10 correct on `polyfetch`).
+**Already working:** Qwen4 runs locally. `harness chat` talks to it, and `harness agent` lets it answer questions about one folder by reading and searching it (10 of 10 correct on `polyfetch`). `harness task` runs Qwen as a coding agent in the sandbox, started as a locked-down service; on its first attempt it fixed a real bug in `polyfetch`'s C++ client, confirmed by a hidden test.
 
 Stages run in order. A stage starts once the previous one's "Done when" checks pass, and there are no calendar deadlines.
 
