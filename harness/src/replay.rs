@@ -125,6 +125,7 @@ impl Model for Replay {
             tool_calls,
             finish_reason: Some(finish_reason.to_owned()),
             usage: Some(Usage::default()),
+            timing: crate::inference::Timing::default(),
         })
     }
 }
