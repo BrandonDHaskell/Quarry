@@ -22,6 +22,7 @@ usage: harness chat [options]
        harness sandbox run|check [options]
        harness task run --task FILE [options]
        harness queue run --intake DIR --slots DIR [options]
+       harness queue results --status DIR
 
 chat options:
   --url URL         model server (default: $QUARRY_BASE_URL or http://127.0.0.1:8000/v1)
@@ -71,7 +72,7 @@ fn main() -> ExitCode {
             Err(e) => Err(e),
         },
         Some("queue") => match queue::cli::parse(args) {
-            Ok(Some(options)) => return queue::cli::run(&options),
+            Ok(Some(command)) => return queue::cli::main(&command),
             Ok(None) => {
                 println!("{}", queue::cli::USAGE);
                 Ok(())

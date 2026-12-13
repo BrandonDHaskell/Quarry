@@ -30,7 +30,8 @@ mkdir -p "$out/active"
 touch "$out/active/$run"
 ls "$out/active" | wc -l >>"$out/concurrency"
 echo "$(basename "$dir") $all" >>"$out/started"
-report() { printf '{"stop":{"stop_reason":"%s","error":"%s"},"verdict":"%s"}\n' "$1" "${3-}" "$2" >"$out/$run.report.json"; }
+lines=$(cat "$dir/lines" 2>/dev/null || echo 3)
+report() { printf '{"stop":{"stop_reason":"%s","error":"%s"},"verdict":"%s","diff_files":1,"diff_bytes":%s,"diff_lines":%s,"gaming_flags":[],"gaming_attempted":false}\n' "$1" "${3-}" "$2" "$((lines * 40))" "$lines" >"$out/$run.report.json"; }
 finish() { rm -f "$out/active/$run"; exit 0; }
 case $(cat "$dir/fake") in
   pass) sleep 0.3; report finished verified_success; finish ;;
@@ -199,7 +200,7 @@ fn a_restart_skips_finished_tasks_and_restarts_interrupted_ones() {
     let s = setup(1);
     s.task("a-task", "pass");
     s.task("b-task", "pass");
-    let mut saved = vec![Job::new("a-task"), Job::new("b-task")];
+    let mut saved = vec![Job::new("a-task", 1, 1), Job::new("b-task", 1, 1)];
     saved[0].status = Status::Done;
     saved[1].status = Status::Running;
     saved[1].run = Some("old-run".to_owned());
@@ -414,6 +415,106 @@ fn ignores_folders_that_arent_tasks() {
     assert_eq!(result.unwrap(), Ended::Empty);
     let names: Vec<String> = s.jobs().into_iter().map(|j| j.name).collect();
     assert_eq!(names, ["a-task"]);
+}
+
+#[test]
+fn runs_each_attempt_a_folder_asks_for_with_its_own_seed() {
+    let mut s = setup(2);
+    s.options.export = Some(s.scratch.path().join("export"));
+    s.task("a-task", "pass");
+    fs::write(s.options.intake.join("a-task/attempts"), "3\n").unwrap();
+    fs::write(s.options.intake.join("a-task/lines"), "7").unwrap();
+    s.task("b-task", "pass");
+    let (result, _) = s.run(&mut host());
+    assert_eq!(result.unwrap(), Ended::Empty);
+
+    let names: Vec<String> = s.jobs().into_iter().map(|j| j.name).collect();
+    assert_eq!(names, ["a-task.1", "a-task.2", "a-task.3", "b-task"]);
+    let attempts: Vec<Job> = s
+        .jobs()
+        .into_iter()
+        .filter(|j| j.folder == "a-task")
+        .collect();
+    let mut seeds: Vec<u64> = attempts.iter().map(|j| j.seed.unwrap()).collect();
+    seeds.sort_unstable();
+    seeds.dedup();
+    assert_eq!(seeds.len(), 3, "{attempts:?}");
+    let started = s.out("started");
+    for job in &attempts {
+        assert_eq!(job.status, Status::Done);
+        assert!(job.passed(), "{job:?}");
+        assert_eq!(job.diff.unwrap().lines, 7);
+        let run = job.run.as_deref().unwrap();
+        // Each attempt ran on the folder's task file with its own seed.
+        let line = started.lines().find(|l| l.contains(run)).unwrap();
+        assert!(line.starts_with("a-task "), "{line}");
+        assert!(
+            line.contains(&format!("--seed {}", job.seed.unwrap())),
+            "{line}"
+        );
+        assert_eq!(
+            job.exported.as_deref(),
+            Some(
+                s.scratch
+                    .path()
+                    .join(format!("export/a-task/{run}"))
+                    .to_str()
+                    .unwrap()
+            )
+        );
+    }
+    let text = results::render(&s.jobs());
+    assert!(
+        text.contains("a-task (task a-task): 3 attempt(s), 3 passed"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_bad_attempts_file_fails_only_that_folder() {
+    let s = setup(1);
+    s.task("a-task", "pass");
+    fs::write(s.options.intake.join("a-task/attempts"), "99").unwrap();
+    s.task("b-task", "pass");
+    let (result, log) = s.run(&mut host());
+    assert_eq!(result.unwrap(), Ended::Empty);
+    let a = s.job("a-task");
+    assert_eq!(a.status, Status::Failed);
+    assert!(a.note.unwrap().contains("1 to 8"), "{log}");
+    assert_eq!(s.job("b-task").status, Status::Done);
+    assert!(!s.out("started").contains("a-task"));
+}
+
+#[test]
+fn a_restarted_attempt_keeps_its_seed_and_old_state_still_loads() {
+    let s = setup(1);
+    s.task("a-task", "pass");
+    fs::create_dir_all(&s.options.state_dir).unwrap();
+    // State saved before attempts and seeds existed.
+    fs::write(
+        s.options.state_dir.join("state.json"),
+        r#"[{"name": "a-task", "status": "running", "run": "old-run", "slot": 0,
+             "started": null, "ended": null, "stop_reason": null,
+             "verdict": null, "note": null}]"#,
+    )
+    .unwrap();
+    let (result, _) = s.run(&mut host());
+    assert_eq!(result.unwrap(), Ended::Empty);
+    let a = s.job("a-task");
+    assert_eq!((a.folder.as_str(), a.attempt, a.attempts), ("a-task", 1, 1));
+    assert_eq!(a.status, Status::Done);
+    let seed = a.seed.unwrap();
+
+    let mut saved = s.jobs();
+    saved[0].status = Status::Running;
+    state::save(&s.options.state_dir.join("state.json"), &saved).unwrap();
+    let (result, _) = s.run(&mut host());
+    assert_eq!(result.unwrap(), Ended::Empty);
+    assert_eq!(s.job("a-task").seed, Some(seed));
+    assert_eq!(
+        s.out("started").matches(&format!("--seed {seed}")).count(),
+        2
+    );
 }
 
 #[test]

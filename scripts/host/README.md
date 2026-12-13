@@ -57,10 +57,11 @@ A task folder holds `task.json`, `source` (an intake repo and commit), `hidden/`
 
 | Order | Command |
 |---|---|
-| 1 | `scripts/sandbox/stage-task.sh TASK_FOLDER NAME --queue` for each task, as yourself |
+| 1 | `scripts/sandbox/stage-task.sh TASK_FOLDER NAME --queue` for each task, as yourself; add `--attempts N` (1 to 8) for several attempts at one task |
 | 2 | `sudo systemctl start --no-block quarry-queue@2` (or `@1`, `@4`) |
 | 3 | Progress: `cat /home/quarry-export/queue/status.txt`, or `sudo journalctl -fu quarry-queue@2` |
 | 4 | Ask one agent to stop and report: `scripts/sandbox/queue-stop.sh RUN`; every agent: `scripts/sandbox/queue-stop.sh all` |
 | 5 | Stop everything at once: `sudo systemctl stop 'quarry-queue@*'`; `sudo scripts/host/task-service.sh containers` should then list nothing |
+| 6 | Results: `harness/target/release/harness queue results --status /home/quarry-export/queue` lists, per task, the attempts that passed the final check with no cheating flags, smallest diff first, with each diff's exported path |
 
-An agent asked to stop gets two more requests to call `finish`; one still running ten minutes later is ended and its containers removed. A restart skips the tasks that ran and starts interrupted ones over; stage a rerun under a new name. Slots 1 to 3 need writable folders from `quota-slots.sh` and run on their own source copies, which `prepare-task.sh` makes.
+An agent asked to stop gets two more requests to call `finish`; one still running ten minutes later is ended and its containers removed. A restart skips the tasks that ran and starts interrupted ones over; stage a rerun under a new name. Each attempt at a task is its own job (`NAME.1`, `NAME.2` and so on) with its own sampling seed, recorded in `status.json`, and its own slot. Slots 1 to 3 need writable folders from `quota-slots.sh` and run on their own source copies, which `prepare-task.sh` makes.

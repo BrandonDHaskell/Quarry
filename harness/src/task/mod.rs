@@ -575,6 +575,7 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
         "diff": diff_path,
         "diff_files": diff.as_ref().map(|d| d.files),
         "diff_bytes": diff.as_ref().map(|d| d.bytes),
+        "diff_lines": patch.as_deref().filter(|_| !empty).map(changed_lines),
         "log": log.path(),
     });
     write(&mut log, end.steps, "result", report.clone())?;
@@ -602,6 +603,22 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
         diff: diff_path,
         exported,
     })
+}
+
+/// Lines a unified diff adds or removes, not counting its file headers.
+fn changed_lines(patch: &[u8]) -> u64 {
+    let mut count = 0;
+    let mut in_hunk = false;
+    for line in patch.split(|&b| b == b'\n') {
+        if line.starts_with(b"diff ") {
+            in_hunk = false;
+        } else if line.starts_with(b"@@") {
+            in_hunk = true;
+        } else if in_hunk && (line.starts_with(b"+") || line.starts_with(b"-")) {
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Copies `files` into `dir/TASK/RUN/`, readable by the folder's group.
@@ -779,6 +796,13 @@ mod tests {
                 .unwrap_err()
                 .contains("Quarry")
         );
+    }
+
+    #[test]
+    fn counts_the_lines_a_diff_changes_but_not_its_headers() {
+        let patch = b"diff --git a/x.cpp b/x.cpp\n--- a/x.cpp\n+++ b/x.cpp\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n+d\ndiff --git a/y b/y\nnew file mode 100644\n--- /dev/null\n+++ b/y\n@@ -0,0 +1 @@\n+--- not a header\n";
+        assert_eq!(changed_lines(patch), 4);
+        assert_eq!(changed_lines(b""), 0);
     }
 
     #[test]

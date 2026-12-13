@@ -3,7 +3,7 @@
 # or with --queue in the queue folder, where quarry-queue@JOBS.service runs
 # it. Run as the maintainer.
 #
-#   scripts/sandbox/stage-task.sh TASK_FOLDER NAME [--queue]
+#   scripts/sandbox/stage-task.sh TASK_FOLDER NAME [--queue [--attempts N]]
 #
 # TASK_FOLDER holds:
 #   task.json    the task file; "@TASK_DIR@" in it becomes the task's intake
@@ -16,23 +16,41 @@
 # Replaces /home/quarry-intake/tasks/NAME (or queue/NAME). It also makes
 # /home/quarry-intake/control, where queue-stop.sh asks agents to stop. The
 # queue skips a task it has already run under that name, so stage a rerun
-# under a new name. The hidden test is readable by
+# under a new name. --attempts N (1 to 8) asks the queue for N attempts at
+# the task, each with its own seed and slot; `harness queue results` lists
+# the ones that passed. The task is copied into a hidden folder first and
+# renamed into place, so a running queue never sees half of it. The hidden
+# test is readable by
 # quarry, which runs the final check, but never mounted into the agent's
 # container.
 set -euo pipefail
 
-usage="usage: stage-task.sh TASK_FOLDER NAME [--queue]"
+usage="usage: stage-task.sh TASK_FOLDER NAME [--queue [--attempts N]]"
 from=${1:?$usage}
 name=${2:?$usage}
-case ${3:-} in
-  "") tasks=/home/quarry-intake/tasks ;;
-  --queue) tasks=/home/quarry-intake/queue ;;
-  *) echo "$usage" >&2; exit 1 ;;
-esac
+shift 2
+tasks=/home/quarry-intake/tasks
+attempts=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --queue) tasks=/home/quarry-intake/queue ;;
+    --attempts)
+      [ $# -ge 2 ] || { echo "$usage" >&2; exit 1; }
+      attempts=$2
+      shift ;;
+    *) echo "$usage" >&2; exit 1 ;;
+  esac
+  shift
+done
 dest=$tasks/$name
+staging=$tasks/.$name.staging
 
 die() { echo "stage-task.sh: $*" >&2; exit 1; }
 [[ $name =~ ^[a-z0-9][a-z0-9-]*$ ]] || die "NAME must be lowercase letters, digits and '-'"
+if [ -n "$attempts" ]; then
+  [ "$tasks" = /home/quarry-intake/queue ] || die "--attempts needs --queue"
+  [[ $attempts =~ ^[1-8]$ ]] || die "--attempts must be 1 to 8"
+fi
 [ -f "$from/task.json" ] || die "$from/task.json is missing"
 [ -f "$from/source" ] || die "$from/source is missing"
 [ -d "$from/hidden" ] || die "$from/hidden/ is missing"
@@ -51,14 +69,18 @@ git --git-dir="$repo" cat-file -e "$commit^{commit}" 2>/dev/null || die "$repo h
 
 umask 0027
 mkdir -p "$tasks" /home/quarry-intake/control
-rm -rf "$dest"
-mkdir "$dest" "$dest/hidden"
-sed "s|@TASK_DIR@|$dest|g" "$from/task.json" >"$dest/task.json"
-cp "$from/source" "$dest/source"
-cp "$from/hidden/"* "$dest/hidden/"
-[ -f "$from/replay.json" ] && cp "$from/replay.json" "$dest/replay.json"
-chmod -R u=rwX,g=rX,o= "$dest"
+rm -rf "$staging"
+mkdir "$staging" "$staging/hidden"
+# The paths in task.json are where the folder ends up, not the staging copy.
+sed "s|@TASK_DIR@|$dest|g" "$from/task.json" >"$staging/task.json"
+cp "$from/source" "$staging/source"
+cp "$from/hidden/"* "$staging/hidden/"
+[ -f "$from/replay.json" ] && cp "$from/replay.json" "$staging/replay.json"
+[ -n "$attempts" ] && echo "$attempts" >"$staging/attempts"
+chmod -R u=rwX,g=rX,o= "$staging"
 
-wrong=$(find "$dest" \( ! -group quarry-intake -o -perm /g+w,o+rwx \) -printf '%M %g %p\n')
+wrong=$(find "$staging" \( ! -group quarry-intake -o -perm /g+w,o+rwx \) -printf '%M %g %p\n')
 [ -z "$wrong" ] || die "quarry can't read these, or could change them: $wrong"
+rm -rf "$dest"
+mv -T "$staging" "$dest"
 find "$dest" -type f -printf '%M %g %p\n'

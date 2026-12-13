@@ -1,10 +1,11 @@
-//! `harness queue run`: options, and the host the queue runs on.
+//! `harness queue run` and `harness queue results`: options, and the host
+//! the queue runs on.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use super::{Ended, Host, Options, Queue};
+use super::{Ended, Host, Options, Queue, results};
 use crate::sandbox::{self, Podman};
 
 pub const USAGE: &str = "\
@@ -23,19 +24,49 @@ queue options:
     --url URL         model server (default: $QUARRY_BASE_URL or
                       http://127.0.0.1:8000/v1)
   The queue's state and lock are in $XDG_STATE_HOME/quarry/queue. It exits
-  with 0 when every task has run, 1 when it stopped starting tasks.";
+  with 0 when every task has run, 1 when it stopped starting tasks. A task
+  folder's `attempts` file (a number, 1 to 8) asks for that many attempts,
+  each with its own seed and slot.
 
-/// Reads `harness queue` options. Returns `None` when help was requested.
+  harness queue results --status DIR
+    lists, for each task, the attempts that passed the final check with no
+    cheating flags, smallest diff first, from DIR/status.json";
+
+pub enum Command {
+    Run(Box<Options>),
+    Results(PathBuf),
+}
+
+/// Reads a `harness queue` command. Returns `None` when help was
+/// requested.
 ///
 /// # Errors
 ///
 /// Returns a message for a bad option.
-pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
+pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Command>, String> {
     match args.next().as_deref() {
-        Some("run") => {}
-        Some("-h" | "--help") | None => return Ok(None),
-        Some(other) => return Err(format!("unknown queue command: {other}\n\n{USAGE}")),
+        Some("run") => Ok(parse_run(args)?.map(|o| Command::Run(Box::new(o)))),
+        Some("results") => {
+            let mut status = None;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--status" => {
+                        status = Some(PathBuf::from(args.next().ok_or("--status needs a value")?));
+                    }
+                    "-h" | "--help" => return Ok(None),
+                    _ => return Err(format!("unknown option: {arg}")),
+                }
+            }
+            Ok(Some(Command::Results(
+                status.ok_or("--status DIR is required")?,
+            )))
+        }
+        Some("-h" | "--help") | None => Ok(None),
+        Some(other) => Err(format!("unknown queue command: {other}\n\n{USAGE}")),
     }
+}
+
+fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, String> {
     let state = sandbox::cli::state_dir()?;
     let mut intake = None;
     let mut slots_root = None;
@@ -103,7 +134,23 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Options>, 
     }))
 }
 
-pub fn run(options: &Options) -> ExitCode {
+pub fn main(command: &Command) -> ExitCode {
+    match command {
+        Command::Run(options) => run(options),
+        Command::Results(dir) => match results::load(&dir.join("status.json")) {
+            Ok(jobs) => {
+                print!("{}", results::render(&jobs));
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+fn run(options: &Options) -> ExitCode {
     let mut host = match RealHost::new() {
         Ok(host) => host,
         Err(e) => {

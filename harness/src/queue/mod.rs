@@ -14,8 +14,13 @@
 //! (the affected tasks go back in the queue), after two `harness_error`
 //! results in a row, or when asked to stop. It holds a lock while it runs,
 //! which Stage 6's benchmark trials must take too.
+//!
+//! A task folder may ask for several attempts (an `attempts` file). Each is
+//! its own job with its own seed and slot, and `harness queue results`
+//! lists the ones that passed, smallest diff first.
 
 pub mod cli;
+mod results;
 mod state;
 
 use std::collections::BTreeMap;
@@ -35,6 +40,8 @@ pub use state::{Job, Status};
 const MAX_ERRORS_IN_A_ROW: u32 = 2;
 /// Text of the error the inference client gives when nothing listens.
 const MODEL_DOWN: &str = "cannot reach the model server";
+/// Most attempts one task folder may ask for in its `attempts` file.
+pub const MAX_ATTEMPTS: u32 = 8;
 
 pub struct Options {
     /// One folder per task, as `stage-task.sh --queue` makes them.
@@ -231,7 +238,8 @@ impl<'a> Queue<'a> {
         let _ = writeln!(self.log, "queue: {text}"); // progress only
     }
 
-    /// Adds task folders not seen before, in name order.
+    /// Adds task folders not seen before, in name order: one job per
+    /// attempt the folder's `attempts` file asks for, or one with no file.
     fn find_tasks(&mut self) -> Result<(), String> {
         let entries = fs::read_dir(&self.o.intake)
             .map_err(|e| format!("cannot list {}: {e}", self.o.intake.display()))?;
@@ -246,12 +254,48 @@ impl<'a> Queue<'a> {
         }
         names.sort();
         for name in names {
-            if !self.jobs.iter().any(|j| j.name == name) {
-                self.jobs.push(Job::new(&name));
+            if self.jobs.iter().any(|j| j.folder == name) {
+                continue;
+            }
+            match attempts(&self.o.intake.join(&name)) {
+                Ok(n) => {
+                    for attempt in 1..=n {
+                        self.jobs.push(Job::new(&name, attempt, n));
+                    }
+                }
+                Err(e) => {
+                    let mut job = Job::new(&name, 1, 1);
+                    job.status = Status::Failed;
+                    job.note = Some(e.clone());
+                    self.jobs.push(job);
+                    self.say(&format!("{name}: {e}"));
+                }
             }
         }
-        self.jobs.sort_by(|a, b| a.name.cmp(&b.name));
+        // Attempts in number order, not text order (2 before 10).
+        self.jobs
+            .sort_by(|a, b| (&a.folder, a.attempt).cmp(&(&b.folder, b.attempt)));
         Ok(())
+    }
+
+    /// A seed no other attempt at the same folder has.
+    fn new_seed(&self, folder: &str) -> u64 {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        // Only the low bits vary between attempts; 53 bits stay exact in
+        // any JSON reader.
+        const MASK: u64 = (1 << 53) - 1;
+        let low = u64::try_from(nanos & u128::from(u64::MAX)).unwrap_or(0);
+        let mut seed = (low ^ (u64::from(std::process::id()) << 24)) & MASK;
+        while self
+            .jobs
+            .iter()
+            .any(|j| j.folder == folder && j.seed == Some(seed))
+        {
+            seed = (seed + 1) & MASK;
+        }
+        seed
     }
 
     fn job_mut(&mut self, name: &str) -> &mut Job {
@@ -277,6 +321,7 @@ impl<'a> Queue<'a> {
             let report: Option<Value> = fs::read_to_string(&report)
                 .ok()
                 .and_then(|t| serde_json::from_str(&t).ok());
+            let details = report.as_ref().map(ReportDetails::read);
             let now = crate::events::utc(SystemTime::now());
             let killed = running.killed;
             // (status, stop reason, verdict, note, a harness error, model down)
@@ -324,7 +369,16 @@ impl<'a> Queue<'a> {
                 running.slot.number,
                 verdict.as_deref().unwrap_or("")
             );
+            let export = self.o.export.clone();
             let job = self.job_mut(&name);
+            if let Some(d) = details {
+                job.diff = d.diff;
+                job.gaming_flags = d.gaming_flags;
+                job.gaming_attempted = d.gaming_attempted;
+                job.exported = export
+                    .zip(job.task_id.as_ref())
+                    .map(|(dir, id)| dir.join(id).join(&running.run).display().to_string());
+            }
             job.ended = Some(now);
             job.status = new_status;
             job.stop_reason = stop_reason;
@@ -413,10 +467,10 @@ impl<'a> Queue<'a> {
                 return Ok(());
             };
             let name = job.name.clone();
+            let dir = self.o.intake.join(&job.folder);
             if !self.memory_ok()? {
                 return Ok(());
             }
-            let dir = self.o.intake.join(&name);
             let replay = dir.join("replay.json");
             let uses_model = !replay.is_file();
             if uses_model && !self.host.model_up(&self.o.url) {
@@ -456,6 +510,11 @@ impl<'a> Queue<'a> {
 
     fn start(&mut self, name: &str, dir: &Path, replay: Option<PathBuf>) -> Result<(), String> {
         let task = Task::load(&dir.join("task.json"))?;
+        let folder = self.job_mut(name).folder.clone();
+        let seed = match self.job_mut(name).seed {
+            Some(seed) => seed,
+            None => self.new_seed(&folder),
+        };
         let used: Vec<u32> = self.running.values().map(|r| r.slot.number).collect();
         let number = (0..self.o.jobs)
             .find(|n| !used.contains(n))
@@ -504,6 +563,7 @@ impl<'a> Queue<'a> {
             .arg("--stop-file")
             .arg(self.o.state_dir.join("stop").join(&run))
             .args(["--max-minutes", &self.o.max_minutes.to_string()])
+            .args(["--seed", &seed.to_string()])
             .args(["--url", &self.o.url]);
         if let Some(export) = &self.o.export {
             command.arg("--export").arg(export);
@@ -525,11 +585,10 @@ impl<'a> Queue<'a> {
         job.status = Status::Running;
         job.run = Some(run.clone());
         job.slot = Some(number);
+        job.seed = Some(seed);
+        job.task_id = Some(task.id.clone());
         job.started = Some(crate::events::utc(SystemTime::now()));
-        job.ended = None;
-        job.stop_reason = None;
-        job.verdict = None;
-        job.note = None;
+        job.clear_result();
         self.running.insert(
             name.to_owned(),
             Running {
@@ -562,6 +621,55 @@ impl<'a> Queue<'a> {
             state::table(&self.jobs, self.halt.as_ref().map(Halt::text)).as_bytes(),
         )
     }
+}
+
+/// What the queue keeps from a run's report, for `harness queue results`.
+struct ReportDetails {
+    diff: Option<state::DiffSize>,
+    gaming_flags: Option<usize>,
+    gaming_attempted: Option<bool>,
+}
+
+impl ReportDetails {
+    fn read(r: &Value) -> Self {
+        let diff = match (r["diff_bytes"].as_u64(), r["diff_files"].as_u64()) {
+            (Some(bytes), Some(files)) if files > 0 => Some(state::DiffSize {
+                lines: r["diff_lines"].as_u64().unwrap_or(0),
+                bytes,
+                files,
+            }),
+            _ => None,
+        };
+        Self {
+            diff,
+            gaming_flags: r["gaming_flags"].as_array().map(Vec::len),
+            gaming_attempted: r["gaming_attempted"].as_bool(),
+        }
+    }
+}
+
+/// Reads a task folder's `attempts` file: one number, 1 to
+/// [`MAX_ATTEMPTS`]. With no file, one attempt.
+fn attempts(dir: &Path) -> Result<u32, String> {
+    let path = dir.join("attempts");
+    let mut text = String::new();
+    match File::open(&path) {
+        Ok(f) => {
+            use std::io::Read;
+            f.take(64)
+                .read_to_string(&mut text)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(1),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    }
+    text.trim()
+        .parse()
+        .ok()
+        .filter(|n| (1..=MAX_ATTEMPTS).contains(n))
+        .ok_or(format!(
+            "the attempts file must hold a number from 1 to {MAX_ATTEMPTS}"
+        ))
 }
 
 fn lock_file(path: &Path) -> Result<File, String> {

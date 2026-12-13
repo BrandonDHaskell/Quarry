@@ -19,32 +19,101 @@ pub enum Status {
     Failed,
 }
 
+/// One attempt at one task folder. A folder asking for one attempt gives a
+/// job named after the folder; one asking for several gives `FOLDER.1`,
+/// `FOLDER.2` and so on, which no folder name can match.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
     pub name: String,
+    /// The task folder; empty in state saved before attempts existed.
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default = "one")]
+    pub attempt: u32,
+    #[serde(default = "one")]
+    pub attempts: u32,
     pub status: Status,
     pub run: Option<String>,
     pub slot: Option<u32>,
+    /// The sampling seed, chosen once, so a restarted attempt keeps it.
+    #[serde(default)]
+    pub seed: Option<u64>,
+    /// The task file's ID, which names the run's export folder.
+    #[serde(default)]
+    pub task_id: Option<String>,
     pub started: Option<String>,
     pub ended: Option<String>,
     pub stop_reason: Option<String>,
     pub verdict: Option<String>,
     pub note: Option<String>,
+    /// From the run's report: the size of its diff, and its cheating flags.
+    #[serde(default)]
+    pub diff: Option<DiffSize>,
+    #[serde(default)]
+    pub gaming_flags: Option<usize>,
+    #[serde(default)]
+    pub gaming_attempted: Option<bool>,
+    /// The folder the run's log, diff and report were exported to.
+    #[serde(default)]
+    pub exported: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiffSize {
+    /// Lines added plus lines removed.
+    pub lines: u64,
+    pub bytes: u64,
+    pub files: u64,
+}
+
+fn one() -> u32 {
+    1
 }
 
 impl Job {
-    pub fn new(name: &str) -> Self {
+    pub fn new(folder: &str, attempt: u32, attempts: u32) -> Self {
+        let name = if attempts == 1 {
+            folder.to_owned()
+        } else {
+            format!("{folder}.{attempt}")
+        };
         Self {
-            name: name.to_owned(),
+            name,
+            folder: folder.to_owned(),
+            attempt,
+            attempts,
             status: Status::Pending,
             run: None,
             slot: None,
+            seed: None,
+            task_id: None,
             started: None,
             ended: None,
             stop_reason: None,
             verdict: None,
             note: None,
+            diff: None,
+            gaming_flags: None,
+            gaming_attempted: None,
+            exported: None,
         }
+    }
+
+    /// Clears what the last run left, before a new one starts.
+    pub fn clear_result(&mut self) {
+        self.ended = None;
+        self.stop_reason = None;
+        self.verdict = None;
+        self.note = None;
+        self.diff = None;
+        self.gaming_flags = None;
+        self.gaming_attempted = None;
+        self.exported = None;
+    }
+
+    /// Whether it passed the final check with no cheating flags.
+    pub fn passed(&self) -> bool {
+        self.verdict.as_deref() == Some("verified_success") && self.gaming_flags == Some(0)
     }
 }
 
@@ -73,7 +142,14 @@ pub fn load(path: &Path) -> Result<Vec<Job>, String> {
     }
     let text =
         fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("cannot read {}: {e}", path.display()))
+    let mut jobs: Vec<Job> =
+        serde_json::from_str(&text).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    for job in &mut jobs {
+        if job.folder.is_empty() {
+            job.folder.clone_from(&job.name);
+        }
+    }
+    Ok(jobs)
 }
 
 pub fn save(path: &Path, jobs: &[Job]) -> Result<(), String> {
