@@ -102,15 +102,15 @@ Its C++ client has no tests, and its rules allow no dependency except libcurl. S
 - [x] The Docker fix is done.
 - [x] Every check in the runbook's verification checklist passes, including the service checks, apart from those for a proxy, the transfer account or baseline agents.
 - [x] A scripted task runs correctly through the service.
-- [ ] The maintainer has closed the desktop, IDE and Claude sessions on the machine, has no forwarded SSH agent, and starts the run over SSH (runbook Step 9).
+- [x] The maintainer has closed the desktop, IDE and Claude sessions on the machine, has no forwarded SSH agent, and starts the run over SSH (runbook Step 9).
 
-**How the gate is run** (approved December 12, 2026): a release tagged from the merged `main`, then `quarry-verify` and the known-fix replay again with that exact release; the model server in trial mode; the real task staged without its fix or notes; then, over SSH from another machine with no forwarded agent, the desktop stopped (`systemctl isolate multi-user.target`, which also ends IDE and Claude sessions) and the operator's lingering turned off for the attempts.
+**How the gate is run** (approved December 12, 2026): a release tagged from the merged `main`, then `quarry-verify` and the known-fix replay again with that exact release; the real task staged without its fix or notes; then, over SSH from another machine with no forwarded agent, the desktop stopped (`systemctl isolate multi-user.target`), the operator's own services stopped (`systemctl --user stop`, which ends the IDE and Claude sessions; the isolate alone doesn't), lingering turned off for the attempts, and only then the model server started in trial mode, since the isolate stops it.
 
 ## 6. Let Qwen try
 
-- [ ] Run up to three separate attempts, each from a clean start. Stop at the first `verified_success` the maintainer agrees is a real fix.
-- [ ] The maintainer reads each diff before anyone builds it outside the sandbox. A C++ build can run code from the diff.
-- [ ] Record what went wrong in failed attempts, even if a later one succeeds.
+- [x] Run up to three separate attempts, each from a clean start. Stop at the first `verified_success` the maintainer agrees is a real fix.
+- [x] The maintainer reads each diff before anyone builds it outside the sandbox. A C++ build can run code from the diff.
+- [x] Record what went wrong in failed attempts, even if a later one succeeds.
 
 ## Done when
 
@@ -175,3 +175,14 @@ If all three attempts fail, stop and review the logs with the maintainer before 
   - **Fifth install, December 12, 2026 (tag `stage3-service-5`):** `probe-service.sh` passed with all the services' settings. `quarry-verify` passed with 0 failures inside the service: the account and network rows, the new kernel log and journal rows, the service rows (other homes absent, other users' processes hidden, exports readable by the maintainer), all 16 sandbox checks including a full disk, a `polyfetch` build from the snapshot and a killed run's cleanup. Through `quarry-task@`, the known-fix replay gave `verified_success` and the wrong-fix replay `failed`, and both runs' log, diff and report reached `/home/quarry-export/runs` as `quarry-review`, mode 0640. `systemd-analyze security` rates the services 7.5 ("exposed"), up from 7.1 after dropping `ProtectKernelTunables` and `ProtectKernelLogs`; what those covered is checked by `verify.sh` instead.
   - The first stop test was empty: a replay run lasts about 7 seconds, so it had ended before the containers were listed. A private stop-test task whose replay runs `sleep 100` in the sandbox repeats it.
   - **Stop test, December 12, 2026:** with the stop-test replay running `sleep 100` in the sandbox, `task-service.sh containers` listed one running container; `systemctl stop` then ended the run, `after-run.sh` removed that container and ended the pause process, and the list was empty. Progress lines are printed when a call finishes, so the journal showed no line for the interrupted command.
+- **The gate and attempts, December 12, 2026 (release tag `stage3-run-1`):**
+  - The gate passed with the tagged release: `quarry-verify` with 0 failures, and the known-fix replay through `quarry-task@` with `verified_success`. The model server was then switched to trial mode (256K context).
+  - **Setup run (not an attempt):** stopped with `harness_error` before any model step, because the model server wasn't running. `systemctl isolate multi-user.target` stops every unit not pulled in by that target, and the server had been started by hand before it. The model server is now started after the isolate. The journal and the exported report each gave the stop reason and verdict on their own.
+  - The isolate also left the maintainer's own services running: KDE runs apps as `app-*` services under the user manager, which stays up while any session, including the SSH one, exists. The IDEs, Konsole (with the Claude session), Syncthing, Evolution, the keyring and the SSH agents were stopped with `systemctl --user stop` before the attempt.
+  - **Attempt 1:** `finished`, `verified_success`, in 12 steps and 40 seconds (96,682 prompt and 3,246 completion tokens, 5.3 s of tool CPU), with no cheating flags. All five tests passed, including the hidden one. The one-file diff makes the `--timeout` check reject a value with no digits, the same check as the private reference fix, through a helper that `--concurrency` also uses (that doesn't change `--concurrency`'s behavior, since an empty value was already below its minimum). The maintainer read the diff as text and agrees it's a real fix, so no further attempts were run.
+  - **Nothing leaked:** every line of the hidden files was searched for in the log before the agent stopped. The only matches were helper lines the hidden test shares with the visible `cli_test.cpp`, which Qwen opened. The hidden test's checks and names appear only in the final check, after the stop.
+  - **Nothing changed:** the snapshot was still read-only, and its contents were identical to commit `457336a`. The staged hidden files were identical to the originals.
+  - **Log:** the exported log alone ends with the stop reason, the verdict and every test's result.
+  - **Session state during the attempt, against runbook Step 9:** no desktop, IDE or Claude session; no forwarded agent; run started over SSH. Two things fell short. Lingering was on: the maintainer had turned it back on after the setup run, and the revised steps wrongly said it was already off. During the run an SSH session kept the user manager up either way. `gnome-keyring-daemon` had been restarted by its socket unit, which stopping the service alone doesn't stop. It ran as the maintainer, outside the `quarry` service's view (other homes and processes are hidden from it). The steps now turn lingering off every time and stop the sockets too.
+  - **Gap:** runbook Step 9's last item says the harness records the active systemd target with each run. It doesn't yet; that's a follow-up.
+
