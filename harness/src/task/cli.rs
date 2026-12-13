@@ -20,6 +20,9 @@ task options:
     --export DIR      also copy the log, diff and report to DIR/TASK/RUN,
                       readable by DIR's group
     --replay FILE     scripted replies instead of a model (checks only)
+    --run-id ID       the run's ID (default: a new one); letters, digits, -_.
+    --stop-file FILE  when FILE appears, ask the agent to stop and report
+    --max-minutes N   the agent's time limit, replacing the task's
   A run that uses the model refuses to start while graphical.target is
   active or an account other than the harness's own has lingering on.
     --url URL, --model ID, --effort LEVEL, --seed N   as for agent
@@ -49,6 +52,9 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
     let mut seed = None;
     let mut export = None;
     let mut replay = None;
+    let mut run_id = None;
+    let mut stop_file = None;
+    let mut max_minutes: Option<u64> = None;
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
@@ -65,6 +71,29 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
             "--plain-source" => plain = true,
             "--export" => export = Some(PathBuf::from(value()?)),
             "--replay" => replay = Some(crate::replay::Replay::load(&PathBuf::from(value()?))?),
+            "--run-id" => {
+                let id = value()?;
+                if id.is_empty()
+                    || id.len() > 100
+                    || !id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                    || id.starts_with(['-', '.'])
+                {
+                    return Err(format!("bad --run-id: {id:?}"));
+                }
+                run_id = Some(id);
+            }
+            "--stop-file" => stop_file = Some(PathBuf::from(value()?)),
+            "--max-minutes" => {
+                let text = value()?;
+                max_minutes = Some(
+                    text.parse()
+                        .ok()
+                        .filter(|n| (1..=24 * 60).contains(n))
+                        .ok_or(format!("--max-minutes needs 1 to 1440, not {text:?}"))?,
+                );
+            }
             "--url" => url = value()?,
             "--model" => model = Some(value()?),
             "--effort" => effort = crate::chat::parse_effort(&value()?)?,
@@ -79,7 +108,10 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
             _ => return Err(format!("unknown option: {arg}")),
         }
     }
-    let task = Task::load(&task.ok_or("--task FILE is required")?)?;
+    let mut task = Task::load(&task.ok_or("--task FILE is required")?)?;
+    if let Some(minutes) = max_minutes {
+        task.limits.agent.max_time = Duration::from_secs(minutes * 60);
+    }
     let state = crate::sandbox::cli::state_dir()?;
     Ok(Some(Settings {
         task,
@@ -103,6 +135,8 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
         },
         replay,
         export,
+        run_id,
+        stop_file,
     }))
 }
 

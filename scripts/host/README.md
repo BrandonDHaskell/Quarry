@@ -50,3 +50,17 @@ Nobody logs in as `quarry`. Two system services run its work, with the runbook's
 `sudo systemctl stop quarry-task@NAME` stops a run; the service then runs `harness sandbox clean`, and `sudo scripts/host/task-service.sh containers` should list nothing. `uninstall` removes the units; the release and `quarry`'s files stay.
 
 A task folder holds `task.json`, `source` (an intake repo and commit), `hidden/`, and for checks `replay.json`, scripted replies that need no model. `run-task.sh` refreshes `quarry`'s mirror, makes the snapshot, loads the image if needed and runs the harness.
+
+## Stage 4: the task queue
+
+`quarry-queue@JOBS` runs every task in `/home/quarry-intake/queue`, in name order, with up to JOBS agents (1 to 4) at once, each in its own slot and its own harness process. It exits when every task has run, or when it stops starting tasks: the model server is down, two runs in a row ended in `harness_error`, or you asked everything to stop. One lock keeps the queue, `quarry-task@` and `quarry-verify` from running together, since each start resets `quarry`'s Podman state.
+
+| Order | Command |
+|---|---|
+| 1 | `scripts/sandbox/stage-task.sh TASK_FOLDER NAME --queue` for each task, as yourself |
+| 2 | `sudo systemctl start --no-block quarry-queue@2` (or `@1`, `@4`) |
+| 3 | Progress: `cat /home/quarry-export/queue/status.txt`, or `sudo journalctl -fu quarry-queue@2` |
+| 4 | Ask one agent to stop and report: `scripts/sandbox/queue-stop.sh RUN`; every agent: `scripts/sandbox/queue-stop.sh all` |
+| 5 | Stop everything at once: `sudo systemctl stop 'quarry-queue@*'`; `sudo scripts/host/task-service.sh containers` should then list nothing |
+
+An agent asked to stop gets two more requests to call `finish`; one still running ten minutes later is ended and its containers removed. A restart skips the tasks that ran and starts interrupted ones over; stage a rerun under a new name. Slots 1 to 3 need writable folders from `quota-slots.sh` and run on their own source copies, which `prepare-task.sh` makes.

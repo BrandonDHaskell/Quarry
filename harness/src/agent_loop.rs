@@ -19,6 +19,10 @@ pub const NO_TOOL_REMINDER: &str = "No tool call. Call a tool or `finish`.";
 /// Replies in a row with no tool call before the run stops as `gave_up`.
 const MAX_NO_ACTION: u32 = 3;
 const MAX_ATTEMPTS: u32 = 3;
+/// Requests the agent gets after being asked to stop.
+pub const STOP_GRACE_REQUESTS: u64 = 2;
+pub const STOP_NOTE: &str = "The operator has asked you to stop now. Don't start new work: \
+call `finish` with a summary of what you changed, what you checked, and what remains.";
 /// A rough upper bound on tokens per byte of new text, for the context check.
 const BYTES_PER_TOKEN: u64 = 3;
 
@@ -68,6 +72,8 @@ pub enum StopReason {
     BudgetExhausted(Budget),
     /// The agent kept repeating itself; the text says how.
     Stuck(String),
+    /// The operator asked the agent to stop (see [`Settings::stop_file`]).
+    Stopped,
     HarnessError(String),
 }
 
@@ -81,6 +87,7 @@ impl StopReason {
                 json!({"stop_reason": "budget_exhausted", "budget": budget})
             }
             Self::Stuck(how) => json!({"stop_reason": "stuck", "stuck": how}),
+            Self::Stopped => json!({"stop_reason": "stopped", "by": "operator"}),
             Self::HarnessError(error) => json!({"stop_reason": "harness_error", "error": error}),
         }
     }
@@ -183,6 +190,10 @@ pub struct Settings<'a> {
     pub settings_fields: Value,
     /// Replies from a replay instead of the server at `url`.
     pub replay: Option<&'a crate::replay::Replay>,
+    /// When this file appears, the agent is asked to stop and report, and
+    /// the run ends after at most [`STOP_GRACE_REQUESTS`] more requests.
+    /// Only its existence counts; it isn't read.
+    pub stop_file: Option<&'a std::path::Path>,
 }
 
 /// How the loop ended, and the answer or summary if the model finished.
@@ -303,9 +314,24 @@ impl Run<'_> {
             .push(Message::new(Role::System, s.instructions));
         self.messages.push(Message::new(Role::User, s.prompt));
         let mut no_action = 0;
+        // The step at which the agent was asked to stop.
+        let mut asked_to_stop: Option<u64> = None;
         loop {
             if let Some(end) = self.check_budgets(model.max_model_len)? {
                 return Ok(end);
+            }
+            match asked_to_stop {
+                Some(at) if self.step >= at.saturating_add(STOP_GRACE_REQUESTS) => {
+                    return Ok((StopReason::Stopped, None));
+                }
+                Some(_) => {}
+                None => {
+                    if s.stop_file.is_some_and(std::path::Path::exists) {
+                        self.event("stop_requested", json!({"text": STOP_NOTE}))?;
+                        self.messages.push(Message::new(Role::User, STOP_NOTE));
+                        asked_to_stop = Some(self.step);
+                    }
+                }
             }
             self.step += 1;
             let reply = match self.request(&model.id, &tool_definitions)? {
@@ -368,7 +394,13 @@ impl Run<'_> {
             no_action = 0;
             for call in &calls {
                 if let Some(stop) = self.tool_call(call)? {
-                    return Ok(stop);
+                    // Finishing when asked to is still a stop by the operator.
+                    return Ok(match stop {
+                        (StopReason::Finished, answer) if asked_to_stop.is_some() => {
+                            (StopReason::Stopped, answer)
+                        }
+                        other => other,
+                    });
                 }
             }
         }

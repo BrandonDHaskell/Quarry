@@ -8,16 +8,18 @@
 #   sudo scripts/host/task-service.sh uninstall
 #
 # QDATA is quarry's btrfs folder. install writes quarry-task@.service (one
-# start runs one task: sudo systemctl start quarry-task@NAME) and
-# quarry-verify.service (the runbook's checklist) from the templates in
-# scripts/host/service/. Neither starts at boot. Both run what
+# start runs one task: sudo systemctl start quarry-task@NAME),
+# quarry-queue@.service (the task queue, JOBS agents at once: sudo systemctl
+# start quarry-queue@JOBS) and quarry-verify.service (the runbook's
+# checklist) from the templates in scripts/host/service/. None starts at
+# boot, and a shared lock keeps them from running together. Both run what
 # scripts/sandbox/stage-release.sh put in /home/quarry-intake/release.
 set -euo pipefail
 
 action=${1:?usage: task-service.sh check|install QDATA | containers | uninstall}
 [ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
 here=$(dirname "$(readlink -f "$0")")/service
-units=(quarry-task@.service quarry-verify.service)
+units=(quarry-task@.service quarry-queue@.service quarry-verify.service)
 release=/home/quarry-intake/release
 uid=$(id -u quarry)
 
@@ -33,7 +35,7 @@ check() {
     if render "$unit" "$qdata" | cmp -s - "/etc/systemd/system/$unit"; then pass "$unit is installed"
     else fail "$unit is missing or differs from the repo"; fi
   done
-  if [ -z "$(systemctl list-unit-files --state=enabled --no-legend 'quarry-task@*' 'quarry-verify*')" ]; then
+  if [ -z "$(systemctl list-unit-files --state=enabled --no-legend 'quarry-task@*' 'quarry-queue@*' 'quarry-verify*')" ]; then
     pass "nothing starts at boot"
   else fail "a Quarry service is enabled at boot"; fi
   if systemd-analyze verify /etc/systemd/system/quarry-verify.service >/dev/null 2>&1; then
@@ -69,7 +71,7 @@ case $action in
       podman ps --all --filter label=quarry.sandbox=1 --format '{{.Names}} {{.Status}}'
     ;;
   uninstall)
-    systemctl stop 'quarry-task@*.service' quarry-verify.service 2>/dev/null || true
+    systemctl stop 'quarry-task@*.service' 'quarry-queue@*.service' quarry-verify.service 2>/dev/null || true
     for unit in "${units[@]}"; do rm -f "/etc/systemd/system/$unit"; done
     systemctl daemon-reload
     echo "removed; the release in $release and quarry's files are kept"

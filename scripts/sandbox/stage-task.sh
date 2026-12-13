@@ -1,8 +1,9 @@
 #!/bin/bash
-# Puts one task in the intake folder, where quarry-task@NAME.service finds it.
-# Run as the maintainer.
+# Puts one task in the intake folder, where quarry-task@NAME.service finds it,
+# or with --queue in the queue folder, where quarry-queue@JOBS.service runs
+# it. Run as the maintainer.
 #
-#   scripts/sandbox/stage-task.sh TASK_FOLDER NAME
+#   scripts/sandbox/stage-task.sh TASK_FOLDER NAME [--queue]
 #
 # TASK_FOLDER holds:
 #   task.json    the task file; "@TASK_DIR@" in it becomes the task's intake
@@ -12,14 +13,22 @@
 #   hidden/      the hidden test's files
 #   replay.json  optional: scripted replies instead of the model, for checks
 #
-# Replaces /home/quarry-intake/tasks/NAME. The hidden test is readable by
+# Replaces /home/quarry-intake/tasks/NAME (or queue/NAME). It also makes
+# /home/quarry-intake/control, where queue-stop.sh asks agents to stop. The
+# queue skips a task it has already run under that name, so stage a rerun
+# under a new name. The hidden test is readable by
 # quarry, which runs the final check, but never mounted into the agent's
 # container.
 set -euo pipefail
 
-from=${1:?usage: stage-task.sh TASK_FOLDER NAME}
-name=${2:?usage: stage-task.sh TASK_FOLDER NAME}
-tasks=/home/quarry-intake/tasks
+usage="usage: stage-task.sh TASK_FOLDER NAME [--queue]"
+from=${1:?$usage}
+name=${2:?$usage}
+case ${3:-} in
+  "") tasks=/home/quarry-intake/tasks ;;
+  --queue) tasks=/home/quarry-intake/queue ;;
+  *) echo "$usage" >&2; exit 1 ;;
+esac
 dest=$tasks/$name
 
 die() { echo "stage-task.sh: $*" >&2; exit 1; }
@@ -41,7 +50,7 @@ esac
 git --git-dir="$repo" cat-file -e "$commit^{commit}" 2>/dev/null || die "$repo has no commit $commit"
 
 umask 0027
-mkdir -p "$tasks"
+mkdir -p "$tasks" /home/quarry-intake/control
 rm -rf "$dest"
 mkdir "$dest" "$dest/hidden"
 sed "s|@TASK_DIR@|$dest|g" "$from/task.json" >"$dest/task.json"

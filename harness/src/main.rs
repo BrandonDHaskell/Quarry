@@ -5,6 +5,7 @@ mod agent_loop;
 mod chat;
 mod events;
 mod inference;
+mod queue;
 mod replay;
 mod sandbox;
 mod screen;
@@ -20,6 +21,7 @@ usage: harness chat [options]
        harness agent --root DIR [options] \"QUESTION\"
        harness sandbox run|check [options]
        harness task run --task FILE [options]
+       harness queue run --intake DIR --slots DIR [options]
 
 chat options:
   --url URL         model server (default: $QUARRY_BASE_URL or http://127.0.0.1:8000/v1)
@@ -68,6 +70,14 @@ fn main() -> ExitCode {
             }
             Err(e) => Err(e),
         },
+        Some("queue") => match queue::cli::parse(args) {
+            Ok(Some(options)) => return queue::cli::run(&options),
+            Ok(None) => {
+                println!("{}", queue::cli::USAGE);
+                Ok(())
+            }
+            Err(e) => Err(e),
+        },
         Some("task") => match task::cli::parse(args) {
             Ok(Some(settings)) => return task::cli::run(&settings),
             Ok(None) => {
@@ -77,7 +87,12 @@ fn main() -> ExitCode {
             Err(e) => Err(e),
         },
         Some("-h" | "--help") => {
-            println!("{USAGE}\n\n{}\n\n{}", sandbox::cli::USAGE, task::cli::USAGE);
+            println!(
+                "{USAGE}\n\n{}\n\n{}\n\n{}",
+                sandbox::cli::USAGE,
+                task::cli::USAGE,
+                queue::cli::USAGE
+            );
             Ok(())
         }
         _ => Err(USAGE.to_owned()),
