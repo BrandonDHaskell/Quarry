@@ -78,3 +78,4 @@ Anything not listed here should follow the design doc and the [isolation runbook
 | The model server has no network at all | It runs on Docker's normal network | It runs code shipped with the model |
 | Each parallel agent has its own host user | All agents use the same one | Agents running together must not reach each other's files |
 | A run that uses Qwen refuses to start while the desktop is active or another account lingers | The run manifest records the active systemd target | Recording alone didn't prevent a mistake in Stage 3 |
+| A recheck gives a diff that no longer applies the verdict `does_not_apply` | Verdicts are `verified_success`, `failed`, `no_diff`, `gamed` and `not_verified` | After the maintainer accepts one diff, a waiting one that conflicts needs its task run again, which is different from a check that couldn't run |

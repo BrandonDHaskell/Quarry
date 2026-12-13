@@ -671,3 +671,86 @@ fn a_replay_runs_a_task_without_a_model_server() {
         .collect();
     assert_eq!(names.len(), 3, "{names:?}");
 }
+
+fn clamp_diff(lower: &str) -> String {
+    format!(
+        "diff --git a/src/clamp.cpp b/src/clamp.cpp\n--- a/src/clamp.cpp\n+++ b/src/clamp.cpp\n@@ -2,5 +2,6 @@\n \n int clamp_percent(int v) {{\n     if (v > 100) return 100;\n+    if (v < {lower}) return 0;\n     return v;\n }}\n"
+    )
+}
+
+fn recheck_settings(s: &Setup, diffs: Vec<PathBuf>) -> recheck::Settings {
+    recheck::Settings {
+        task: s.settings.task.clone(),
+        diffs,
+        slot: s.settings.slot.clone(),
+        slot_number: 0,
+        out_dir: s.scratch.path().join("rechecks"),
+        export: Some(s.scratch.path().join("export")),
+        require_snapshot: false,
+        sandbox_limits: s.settings.sandbox_limits.clone(),
+        session: super::session::Policy::RecordOnly,
+    }
+}
+
+#[test]
+fn a_recheck_reruns_the_final_check_and_finds_diffs_that_no_longer_apply() {
+    let Some(image) = enabled() else { return };
+    let s = setup(&image, Vec::new(), false);
+    s.scratch.write("good.diff", clamp_diff("0"));
+    s.scratch.write("wrong.diff", clamp_diff("-10"));
+    let good = s.scratch.path().join("good.diff");
+    let wrong = s.scratch.path().join("wrong.diff");
+
+    let mut progress = Vec::new();
+    let results = recheck::run(
+        &recheck_settings(&s, vec![good.clone(), wrong]),
+        &mut progress,
+    )
+    .unwrap();
+    let verdicts: Vec<Verdict> = results.iter().map(|r| r.verdict).collect();
+    assert_eq!(verdicts, [Verdict::VerifiedSuccess, Verdict::Failed]);
+    assert_ne!(results[0].run, results[1].run);
+    let report: Value =
+        serde_json::from_str(&fs::read_to_string(&results[0].report).unwrap()).unwrap();
+    assert_eq!(report["kind"], "recheck");
+    assert_eq!(report["tests"]["negative"], "passed");
+    assert_eq!(report["diff_lines"], 1);
+    let exported = results[0].exported.as_ref().unwrap();
+    let run = &results[0].run;
+    for name in [
+        format!("{run}.jsonl"),
+        format!("{run}.diff"),
+        format!("{run}.report.json"),
+    ] {
+        assert!(exported.join(&name).is_file(), "{name}");
+    }
+    let text = String::from_utf8(progress).unwrap();
+    assert!(
+        text.contains("verified_success") && text.contains("failed"),
+        "{text}"
+    );
+
+    // The accepted change touched the same line: the good diff no longer
+    // applies, and nothing tries to fix it.
+    s.podman
+        .call([
+            "unshare",
+            "sed",
+            "-i",
+            "s/v > 100/v >= 100/",
+            "--",
+            &s.settings
+                .task
+                .source
+                .join("src/clamp.cpp")
+                .to_string_lossy(),
+        ])
+        .unwrap();
+    let results = recheck::run(&recheck_settings(&s, vec![good]), &mut Vec::new()).unwrap();
+    assert_eq!(results[0].verdict, Verdict::DoesNotApply);
+    assert!(
+        results[0].detail.contains("didn't apply"),
+        "{}",
+        results[0].detail
+    );
+}

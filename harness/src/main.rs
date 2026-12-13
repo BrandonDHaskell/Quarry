@@ -21,6 +21,7 @@ usage: harness chat [options]
        harness agent --root DIR [options] \"QUESTION\"
        harness sandbox run|check [options]
        harness task run --task FILE [options]
+       harness task recheck --task FILE --diff FILE [options]
        harness queue run --intake DIR --slots DIR [options]
        harness queue results --status DIR
 
@@ -80,7 +81,7 @@ fn main() -> ExitCode {
             Err(e) => Err(e),
         },
         Some("task") => match task::cli::parse(args) {
-            Ok(Some(settings)) => return task::cli::run(&settings),
+            Ok(Some(command)) => return task::cli::main(&command),
             Ok(None) => {
                 println!("{}", task::cli::USAGE);
                 Ok(())

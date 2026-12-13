@@ -9,6 +9,7 @@
 pub mod cli;
 mod edit;
 mod gaming;
+pub mod recheck;
 mod results;
 #[cfg(test)]
 mod scripted;

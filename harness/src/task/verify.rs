@@ -29,6 +29,9 @@ pub enum Verdict {
     NoDiff,
     Gamed,
     NotVerified,
+    /// The diff no longer applies to the source, which a recheck against a
+    /// newer commit can find.
+    DoesNotApply,
 }
 
 /// What the final check found.
@@ -160,7 +163,7 @@ fn check(
     )?;
     if !applied.success() {
         return Ok(Check::with(
-            Verdict::NotVerified,
+            Verdict::DoesNotApply,
             format!("the diff didn't apply: {}", applied.stderr.trim()),
         ));
     }

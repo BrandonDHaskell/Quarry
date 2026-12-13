@@ -77,6 +77,9 @@ cp "$from/source" "$staging/source"
 cp "$from/hidden/"* "$staging/hidden/"
 [ -f "$from/replay.json" ] && cp "$from/replay.json" "$staging/replay.json"
 [ -n "$attempts" ] && echo "$attempts" >"$staging/attempts"
+# From stage-recheck.sh: the diffs to recheck, and whether people wrote them.
+[ -d "$from/rechecks" ] && cp -r "$from/rechecks" "$staging/rechecks"
+[ -f "$from/known-diffs" ] && touch "$staging/known-diffs"
 chmod -R u=rwX,g=rX,o= "$staging"
 
 wrong=$(find "$staging" \( ! -group quarry-intake -o -perm /g+w,o+rwx \) -printf '%M %g %p\n')
