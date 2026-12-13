@@ -117,8 +117,10 @@ fn outcome(job: &Job) -> String {
         Status::Done | Status::Stopped => {
             let verdict = job.verdict.as_deref().unwrap_or("no verdict");
             let flags = match job.gaming_flags {
-                Some(n) if n > 0 => format!(", {n} cheating flag(s)"),
-                _ => String::new(),
+                Some(0) => String::new(),
+                Some(n) => format!(", {n} cheating flag(s)"),
+                // Recorded by a queue that didn't keep the flags.
+                None => ", cheating flags not recorded: read its report".to_owned(),
             };
             format!(
                 "{verdict} (stop: {}){flags}",
@@ -208,6 +210,11 @@ mod tests {
         assert!(text.contains("t.1  running"), "{text}");
         assert!(text.contains("t.2  not run yet"), "{text}");
         assert_eq!(render(&[]), "no tasks\n");
+        let mut old = done("t", 1, 1, "verified_success", 2);
+        old.gaming_flags = None;
+        let text = render(&[old]);
+        assert!(text.contains("0 passed"), "{text}");
+        assert!(text.contains("cheating flags not recorded"), "{text}");
     }
 
     #[test]
