@@ -20,7 +20,7 @@ mod verify;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -351,6 +351,9 @@ pub struct Settings {
     pub effort: String,
     pub seed: u64,
     pub slot: PathBuf,
+    /// Sets the agent's container user and which copy of the source it
+    /// gets (see `sandbox::slots`).
+    pub slot_number: u32,
     /// The log, the diff and the report go here.
     pub out_dir: PathBuf,
     /// Refuse a source that isn't a read-only btrfs snapshot.
@@ -415,7 +418,18 @@ pub fn refuse_quarry(source: &Path) -> Result<(), String> {
 pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, String> {
     let s = settings;
     refuse_quarry(&s.task.source)?;
-    let run_id = crate::events::unique_run_id(SystemTime::now(), std::process::id());
+    let slot = sandbox::slots::Slot::new(s.slot_number, &s.slot, &s.task.source)?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&slot.dir)
+        .map_err(|e| format!("cannot create slot {}: {e}", slot.dir.display()))?;
+    sandbox::slots::check_separate(std::slice::from_ref(&slot))?;
+    let run_id = format!(
+        "{}-s{}",
+        crate::events::unique_run_id(SystemTime::now(), std::process::id()),
+        slot.number
+    );
     let mut log = EventLog::create(&s.out_dir, &run_id)
         .map_err(|e| format!("cannot create a log in {}: {e}", s.out_dir.display()))?;
     let write = |log: &mut EventLog, step, event: &str, fields| {
@@ -438,7 +452,8 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
     }
 
     let podman = Podman::find()?;
-    let mut config = Config::new(&s.task.image, &s.task.source, &s.slot);
+    let mut config = Config::new(&s.task.image, &slot.source, &slot.dir);
+    config.uid = slot.uid;
     config.protected = s.task.protected.iter().map(PathBuf::from).collect();
     config.require_snapshot = s.require_snapshot;
     config.limits = s.sandbox_limits.clone();
@@ -459,6 +474,9 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
             "prompt": prompt,
             "tool_cpu_seconds": s.task.limits.tool_cpu.as_secs_f64(),
             "slot": s.slot,
+            "slot_number": slot.number,
+            "agent_uid": slot.uid,
+            "source_copy": slot.source,
         }),
         replay: s.replay.as_ref(),
     };

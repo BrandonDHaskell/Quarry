@@ -11,6 +11,7 @@ pub mod check;
 pub mod cli;
 mod exec;
 mod podman;
+pub mod slots;
 
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io;

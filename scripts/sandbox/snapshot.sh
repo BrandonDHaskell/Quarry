@@ -2,8 +2,14 @@
 # Turns a Git commit into a read-only btrfs snapshot for the sandbox, without
 # its history. Run as quarry: run-task.sh calls it from the task service.
 #
-#   snapshot.sh REPO COMMIT QDATA   make QDATA/snap/<commit ID>, print its path
-#   snapshot.sh --delete SNAPSHOT   remove one
+#   snapshot.sh REPO COMMIT QDATA [UID]   make QDATA/snap/<commit ID>, print its path
+#   snapshot.sh --delete SNAPSHOT         remove one
+#
+# UID is the agent's user in the container, 10001 (slot 0, the default) to
+# 10004. For a UID other than 10001 the result is QDATA/snap/<commit ID>-u<UID>,
+# a copy of the 10001 snapshot given to that user: each parallel agent needs
+# source files of its own user (Stage 4). On btrfs the copy shares the
+# original's data.
 #
 # REPO is a Git repository quarry can read, such as its mirror of an intake
 # repo. The files belong to the agent's sub-UID (10001 in the container), and
@@ -31,12 +37,44 @@ if [ "${1:-}" = --delete ]; then
   exit 0
 fi
 
-repo=${1:?usage: snapshot.sh REPO COMMIT QDATA}
-commit=${2:?usage: snapshot.sh REPO COMMIT QDATA}
-qdata=${3:?usage: snapshot.sh REPO COMMIT QDATA}
+usage="usage: snapshot.sh REPO COMMIT QDATA [UID]"
+repo=${1:?$usage}
+commit=${2:?$usage}
+qdata=${3:?$usage}
+uid=${4:-10001}
+case $uid in
+  10001 | 10002 | 10003 | 10004) ;;
+  *) die "UID must be 10001 to 10004, not $uid" ;;
+esac
 
 gitdir=$(git -C "$repo" rev-parse --absolute-git-dir)
 sha=$(git --git-dir="$gitdir" rev-parse --verify --end-of-options "$commit^{commit}")
+if [ "$uid" != 10001 ]; then
+  # The slot's copy comes from slot 0's snapshot, made first if needed.
+  base=$("$0" "$repo" "$sha" "$qdata")
+  build=$qdata/build/$sha-u$uid
+  snap=$qdata/snap/$sha-u$uid
+  if [ -e "$snap" ]; then
+    [ "$(btrfs property get -ts "$snap" ro 2>/dev/null)" = ro=true ] || die "$snap exists but isn't read-only"
+    if [ "$(as_owner stat -c %u "$snap")" = "$uid" ] &&
+      [ -z "$(as_owner find "$snap" ! -type l ! -perm -o+r -print -quit)" ]; then
+      echo "$snap"
+      exit 0
+    fi
+    as_owner btrfs property set -ts "$snap" ro false
+    as_owner btrfs subvolume delete "$snap" >/dev/null
+  fi
+  if [ -e "$build" ]; then as_owner btrfs subvolume delete "$build" >/dev/null; fi
+  as_owner btrfs subvolume snapshot "$base" "$build" >/dev/null
+  # -h changes links themselves, never what they point to.
+  as_owner chown -R -h "$uid:$uid" "$build"
+  as_owner btrfs subvolume snapshot -r "$build" "$snap" >/dev/null
+  as_owner btrfs subvolume delete "$build" >/dev/null
+  [ "$(btrfs property get -ts "$snap" ro 2>/dev/null)" = ro=true ] || die "$snap isn't read-only"
+  echo "$snap"
+  exit 0
+fi
+
 build=$qdata/build/$sha
 snap=$qdata/snap/$sha
 

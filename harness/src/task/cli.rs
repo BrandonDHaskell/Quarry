@@ -13,7 +13,9 @@ task options:
     --out DIR         folder for the log, diff and report
                       (default: $XDG_STATE_HOME/quarry/tasks)
     --slot DIR        folder for the run's lock and writable layer
-                      (default: $XDG_STATE_HOME/quarry/slots/0)
+                      (default: $XDG_STATE_HOME/quarry/slots/N)
+    --slot-number N   0 to 3 (default 0): the agent runs as container user
+                      10001 + N, on the source copy SOURCE-u<user> when N > 0
     --plain-source    allow a source that isn't a read-only btrfs snapshot
     --export DIR      also copy the log, diff and report to DIR/TASK/RUN,
                       readable by DIR's group
@@ -38,6 +40,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
     let mut task = None;
     let mut out = None;
     let mut slot = None;
+    let mut slot_number = 0;
     let mut plain = false;
     let mut url =
         std::env::var("QUARRY_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:8000/v1".to_owned());
@@ -52,6 +55,13 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
             "--task" => task = Some(PathBuf::from(value()?)),
             "--out" => out = Some(PathBuf::from(value()?)),
             "--slot" => slot = Some(PathBuf::from(value()?)),
+            "--slot-number" => {
+                let text = value()?;
+                slot_number = text
+                    .parse()
+                    .map_err(|_| format!("--slot-number needs 0 to 3, not {text:?}"))?;
+                crate::sandbox::slots::uid(slot_number)?;
+            }
             "--plain-source" => plain = true,
             "--export" => export = Some(PathBuf::from(value()?)),
             "--replay" => replay = Some(crate::replay::Replay::load(&PathBuf::from(value()?))?),
@@ -77,7 +87,8 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
         model,
         effort,
         seed: seed.unwrap_or_else(default_seed),
-        slot: slot.unwrap_or_else(|| state.join("slots/0")),
+        slot: slot.unwrap_or_else(|| state.join(format!("slots/{slot_number}"))),
+        slot_number,
         out_dir: out.unwrap_or_else(|| state.join("tasks")),
         require_snapshot: !plain,
         tool_limits: crate::tools::Limits::default(),
