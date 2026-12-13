@@ -41,8 +41,8 @@ Stage 2 and 3 limits apply to each agent, with these changes:
 ## Work items
 
 **0. Session checks (from Stage 3)**
-- [ ] Record the active systemd target, the accounts with lingering on and the open login sessions in every run's log.
-- [ ] Refuse to start a run that uses Qwen while the desktop is active or any account other than `quarry` has lingering on. Scripted replays may still run.
+- [x] Record the active systemd target, the accounts with lingering on and the open login sessions in every run's log.
+- [x] Refuse to start a run that uses Qwen while the desktop is active or any account other than `quarry` has lingering on. Scripted replays may still run.
 
 **1. Separate the agents**
 - [ ] Give each slot its own user, source copies and writable space.
@@ -135,4 +135,5 @@ Qwen doesn't have to fix every bug here. This stage tests whether agents can run
   - **Several attempts:** each gets its own random seed, logged and sent to vLLM, and its own slot.
   - **Rechecking:** after the maintainer accepts a diff, `harness task recheck` reruns only the final check for each waiting diff against a snapshot of the new commit.
   - **The second task** for the test plan is Stage 3's spare bug: a very high `--concurrency` with no targets starts far too many threads and can crash. It gets a private hidden test, like the first.
+- **Session check, December 12, 2026 (tag `stage4-part0-1`):** inside the service, a scripted replay recorded the session state read as `quarry` with no errors (active targets, lingering accounts, login sessions) and ended `verified_success`. The real task, started with the desktop up, refused before starting a container or sending a model request, naming `graphical.target` and the operator's lingering. The refused run's log stays in `quarry`'s state folder; the journal shows the reasons.
 
