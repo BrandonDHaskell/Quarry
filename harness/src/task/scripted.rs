@@ -72,6 +72,7 @@ impl Drop for Setup {
             "-rf",
             "--",
             &self.scratch.path().join("src").to_string_lossy(),
+            &self.scratch.path().join("src-u10002").to_string_lossy(),
             &self.scratch.path().join("slot").to_string_lossy(),
         ]);
     }
@@ -150,6 +151,7 @@ fn setup(image: &str, script: Vec<Scripted>, flaky: bool) -> Setup {
         effort: "high".to_owned(),
         seed: 1,
         slot: scratch.path().join("slot"),
+        slot_number: 0,
         out_dir: scratch.path().join("out"),
         require_snapshot: false,
         tool_limits: crate::tools::Limits::default(),
@@ -305,6 +307,70 @@ fn a_correct_fix_passes_the_final_check() {
     assert!(!diff.contains("build/"), "build output is not in the diff");
     assert_nothing_hidden_sent(&s);
     assert_eq!(count(&r.events, "gaming_flag"), 0);
+}
+
+/// Makes slot 1's copy of the source, owned by `uid` in the container.
+fn copy_source(s: &Setup, uid: u32) {
+    let src = s.scratch.path().join("src");
+    let copy = s.scratch.path().join("src-u10002");
+    let (src, copy) = (src.to_string_lossy(), copy.to_string_lossy());
+    s.podman
+        .call(["unshare", "rm", "-rf", "--", &copy])
+        .unwrap();
+    s.podman
+        .call(["unshare", "cp", "-a", "--", &src, &copy])
+        .unwrap();
+    s.podman
+        .call([
+            "unshare",
+            "chown",
+            "-R",
+            "-h",
+            &format!("{uid}:{uid}"),
+            "--",
+            &copy,
+        ])
+        .unwrap();
+}
+
+#[test]
+fn slot_one_runs_as_its_own_user_on_its_own_copy() {
+    let Some(image) = enabled() else { return };
+    let mut s = setup(
+        &image,
+        vec![
+            turn(&[(
+                "shell",
+                json!({"command": "id -u; stat -c %u src/clamp.cpp"}),
+            )]),
+            turn(&[fix("0")]),
+            turn(&[finish()]),
+        ],
+        false,
+    );
+    s.settings.slot_number = 1;
+
+    // No copy yet: refused before any container starts.
+    let err = run(&s.settings, &mut Vec::new()).unwrap_err();
+    assert!(err.contains("src-u10002"), "{err}");
+    // A copy that belongs to slot 0's user is refused too.
+    copy_source(&s, 10001);
+    let err = run(&s.settings, &mut Vec::new()).unwrap_err();
+    assert!(
+        err.contains("must belong to the agent's user (10002:10002"),
+        "{err}"
+    );
+
+    copy_source(&s, 10002);
+    let r = go(&s);
+    assert_eq!(r.outcome.verdict, Verdict::VerifiedSuccess);
+    let results = tool_results(&s);
+    assert!(results[0].contains("10002\n10002\n"), "{}", results[0]);
+    let run_id = r.report["run"].as_str().unwrap();
+    assert!(run_id.ends_with("-s1"), "{run_id}");
+    let settings = r.events.iter().find(|e| e["event"] == "settings").unwrap();
+    assert_eq!(settings["agent_uid"], 10002);
+    assert_eq!(settings["slot_number"], 1);
 }
 
 #[test]

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Creates the sandbox's two writable-layer slots: btrfs subvolumes with a
+# Creates the sandbox's four writable-layer slots, one per agent that can run
+# at once (Stage 4): btrfs subvolumes with a
 # size limit, owned by quarry (runbook Step 5). A full slot gives the agent a
 # clean "no space" error instead of filling the disk.
 #
@@ -9,7 +10,7 @@
 #
 # QDATA is quarry's folder on the btrfs filesystem. apply turns on simple
 # quotas for the whole filesystem, which only accounts data written from then
-# on, and creates QDATA/upper/0 and 1 plus QDATA/snap and QDATA/build. It also
+# on, and creates QDATA/upper/0 to 3 plus QDATA/snap and QDATA/build. It also
 # creates QDATA/upper/disk-test, limited to 1G, where the full-disk check
 # fills a slot in seconds. undo deletes the slots and their contents but
 # leaves quotas on; turn them off with "btrfs quota disable MOUNTPOINT" if
@@ -23,7 +24,7 @@ size=${3:-64G}
 [ "$(stat -c %U "$qdata")" = quarry ] || { echo "$qdata must belong to quarry" >&2; exit 1; }
 mountpoint=$(findmnt -no TARGET --target "$qdata")
 
-slots=("$qdata/upper/0" "$qdata/upper/1" "$qdata/upper/disk-test")
+slots=("$qdata/upper/0" "$qdata/upper/1" "$qdata/upper/2" "$qdata/upper/3" "$qdata/upper/disk-test")
 slot_size() { if [ "$(basename "$1")" = disk-test ]; then echo 1G; else echo "$size"; fi; }
 
 subvolume_id() {
@@ -43,6 +44,10 @@ check() {
     if [ "$(stat -c '%U %a' "$slot")" = "quarry 700" ]; then echo "PASS $slot belongs to quarry, mode 700"
     else echo "FAIL $slot is $(stat -c '%U %a' "$slot")"; fails=1; fi
   done
+  # Each agent runs as its own sub-UID; this folder keeps them out of each
+  # other's slots.
+  if [ "$(stat -c '%U %a' "$qdata/upper" 2>/dev/null)" = "quarry 700" ]; then echo "PASS $qdata/upper belongs to quarry, mode 700"
+  else echo "FAIL $qdata/upper is missing or not quarry's with mode 700"; fails=1; fi
   for dir in "$qdata/snap" "$qdata/build"; do
     if [ "$(stat -c %U "$dir" 2>/dev/null)" = quarry ]; then echo "PASS $dir belongs to quarry"
     else echo "FAIL $dir is missing or not quarry's"; fails=1; fi

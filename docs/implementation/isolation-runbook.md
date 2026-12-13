@@ -197,12 +197,12 @@ btrfs property get $QDATA/snap/<sha> ro       # expect: ro=true; the harness che
 
 tmpfs pages are charged to the container's memory cgroup and cannot be reclaimed, so a large build on a tmpfs upper layer is OOM-killed before it ever sees `ENOSPC`. Upper layers therefore live on disk, in btrfs subvolumes with quota limits, where written pages are reclaimable page cache and a full layer returns a clean `ENOSPC`.
 
-Setting quota limits needs root, so root creates a fixed pool of slots once; runs are serialized, so two slots (the trial and its final verification) are enough. `quarry` empties and reuses them without privilege.
+Setting quota limits needs root, so root creates a fixed pool of slots once: one per agent that can run at the same time, four in all (a run and its final check share a slot). `quarry` empties and reuses them without privilege. Slot N's agent runs as container user 10001 + N, a different sub-UID per slot, on its own read-only copy of the source (`snapshot.sh REPO COMMIT QDATA UID`).
 
 ```bash
 # as you (root), once; simple quotas need kernel and btrfs-progs 6.7 or newer, verify on your install
 sudo btrfs quota enable --simple "$(findmnt -no TARGET --target $QDATA)"
-for slot in 0 1; do
+for slot in 0 1 2 3; do
   sudo btrfs subvolume create $QDATA/upper/$slot
   sudo btrfs qgroup limit 64G $QDATA/upper/$slot
   sudo chown quarry:quarry $QDATA/upper/$slot && sudo chmod 700 $QDATA/upper/$slot
