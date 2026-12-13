@@ -45,7 +45,7 @@ Stage 2 and 3 limits apply to each agent, with these changes:
 - [x] Refuse to start a run that uses Qwen while the desktop is active or any account other than `quarry` has lingering on. Scripted replays may still run.
 
 **1. Separate the agents**
-- [ ] Give each slot its own user, source copies and writable space.
+- [x] Give each slot its own user, source copies and writable space.
 - [ ] Check at startup that no two slots share a user or folder.
 - [x] Give each run a unique ID for its container, log and results.
 - [ ] Run each agent in its own harness process, so one crash doesn't stop the rest.
@@ -138,4 +138,5 @@ Qwen doesn't have to fix every bug here. This stage tests whether agents can run
 - **Session check, December 12, 2026 (tag `stage4-part0-1`):** inside the service, a scripted replay recorded the session state read as `quarry` with no errors (active targets, lingering accounts, login sessions) and ended `verified_success`. The real task, started with the desktop up, refused before starting a container or sending a model request, naming `graphical.target` and the operator's lingering. The refused run's log stays in `quarry`'s state folder; the journal shows the reasons.
 - **Slots in the harness, December 12, 2026:** `harness task run --slot-number N` runs the agent as container user 10001 + N on the source copy `SOURCE-u<user>` (slot 0 keeps the snapshot itself), and the run ID ends in `-sN`. Before anything starts, the harness checks that the slot's folder and source don't overlap; `sandbox::slots::check_separate` makes the same check across all slots for the queue. The sandbox already refused a source that doesn't belong to the agent's user, so a copy made for another slot is refused too. `snapshot.sh REPO COMMIT QDATA UID` makes a copy as a writable btrfs snapshot of slot 0's, changes its owner, then freezes it, so it shares the original's data. A container test runs a whole task in slot 1: the agent's commands run as 10002 on files owned by 10002, and a missing copy or one owned by 10001 is refused before any container starts.
 - **One service start at a time:** each start of `quarry-task@` ends `quarry`'s Podman pause process, which all of `quarry`'s running containers share, so two instances mustn't run together. `run-task.sh NAME:SLOT` exists for checks; the queue is what runs agents together.
+- **Slots as `quarry`, December 12, 2026 (tag `stage4-part1-1`):** `quota-slots.sh` added `upper/2` and `upper/3` (64 GB each) and passed its check, including mode 700 on the folder holding the slots. The known-fix replay ran in slots 1, 2, 3 and 0, one at a time through the service, and each ended `verified_success`. Each log shows the slot's own user (10001 to 10004), writable folder and source copy for both the agent's container and the final check. `snapshot.sh` made the three copies, which are read-only; the sandbox's owner check passed for each.
 
