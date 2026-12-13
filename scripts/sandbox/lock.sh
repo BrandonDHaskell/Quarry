@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the scripts the Quarry services run as quarry. One lock keeps
 # them apart: the task service, the queue, the checklist, and Stage 6's
 # trials. Each service start ends quarry's Podman pause process, which every

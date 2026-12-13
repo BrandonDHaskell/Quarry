@@ -13,7 +13,8 @@
 set -euo pipefail
 
 here=$(dirname "$(readlink -f "$0")")
-# shellcheck source=lock.sh
+# lock.sh is checked on its own; CI runs shellcheck without -x.
+# shellcheck disable=SC1091
 . "$here/lock.sh"
 if [ -z "${QUARRY_LOCK_HELD:-}" ] && ! take_quarry_lock; then
   echo "podman-fresh.sh: another Quarry service is running; not starting beside it" >&2

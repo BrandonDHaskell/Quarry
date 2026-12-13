@@ -4,7 +4,8 @@
 # service leaves them), then ends the Podman pause process so the next run
 # starts clean.
 here=$(dirname "$(readlink -f "$0")")
-# shellcheck source=lock.sh
+# lock.sh is checked on its own; CI runs shellcheck without -x.
+# shellcheck disable=SC1091
 . "$here/lock.sh"
 # A service that failed to start beside a running one must leave that one's
 # containers and pause process alone.

@@ -31,7 +31,8 @@ die() { echo "run-task.sh: $*" >&2; exit 1; }
 [ -f "$task_dir/task.json" ] || die "no task $name in $intake/tasks"
 cat "$here/release.txt"
 
-# shellcheck source=lock.sh
+# lock.sh is checked on its own; CI runs shellcheck without -x.
+# shellcheck disable=SC1091
 . "$here/lock.sh"
 take_quarry_lock || die "another Quarry service (a task, the queue or the checklist) is running"
 "$here/prepare-task.sh" "$task_dir" "$slot"
