@@ -21,7 +21,7 @@ Stages run in order. A stage starts once the previous one's "Done when" checks p
 ## Rules for every stage
 
 1. **Claude writes code; the maintainer operates the host.** Claude never uses `quarry` or makes host changes.
-2. **Qwen's code runs only as `quarry`, started by the maintainer.** Claude may test the sandbox under the maintainer's account, using only fixed, harmless commands Claude wrote.
+2. **Qwen's code runs only as `quarry`, started by the maintainer.** Claude may test the sandbox under the maintainer's account, using only fixed commands Claude wrote.
 3. **The isolation runbook's full checklist passes before Qwen runs any code.** That is the gate between Stages 2 and 3.
 4. **Quarry never works on its own code.** The Quarry repo isn't given to an agent.
 5. **Each agent gets its own sandbox**, even when agents work on unrelated tasks.
