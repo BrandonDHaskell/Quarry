@@ -28,6 +28,8 @@ pub struct Settings {
     pub log_dir: PathBuf,
     /// The first retry waits this long, the second twice as long.
     pub retry_delay: Duration,
+    /// See `agent_loop::Settings::stop_file`.
+    pub stop_file: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -71,6 +73,7 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
             "ripgrep": s.ripgrep,
         }),
         replay: None,
+        stop_file: s.stop_file.as_deref(),
     };
     let mut toolbox = ReadOnly(Tools::new(s.root.clone(), s.ripgrep.clone(), s.tool_limits));
     let end = agent_loop::run(&loop_settings, &mut toolbox, &mut log, progress)?;
@@ -217,6 +220,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
         ripgrep,
         log_dir,
         retry_delay: Duration::from_secs(1),
+        stop_file: None,
     }))
 }
 
@@ -265,6 +269,7 @@ mod tests {
             ripgrep: ripgrep(),
             log_dir: scratch.path().join("runs"),
             retry_delay: Duration::from_millis(10),
+            stop_file: None,
         };
         Setup {
             _scratch: scratch,
@@ -428,6 +433,35 @@ mod tests {
         assert!(!names(&events).contains(&"no_action_response"));
         let note = s.server.requests()[1]["messages"][3]["content"].clone();
         assert!(note.as_str().unwrap().contains("cut off"));
+    }
+
+    #[test]
+    fn a_stop_request_asks_for_a_summary_then_stops() {
+        let look = || {
+            reply(
+                [call(0, "search", &json!({"mode": "files", "pattern": "*"}))],
+                "tool_calls",
+            )
+        };
+        // Asked before the first request: the agent finishes with a summary.
+        let mut s = setup(vec![finish("Changed nothing yet.")], 100_000);
+        let stop = s._scratch.path().join("stop");
+        std::fs::write(&stop, "").unwrap();
+        s.settings.stop_file = Some(stop.clone());
+        let (outcome, events, _) = go(&s);
+        assert_eq!(outcome.stop, StopReason::Stopped);
+        assert_eq!(outcome.answer.as_deref(), Some("Changed nothing yet."));
+        assert!(names(&events).contains(&"stop_requested"));
+        let sent = serde_json::to_string(&s.server.requests()).unwrap();
+        assert!(sent.contains("asked you to stop"), "{sent}");
+
+        // An agent that keeps working gets two more requests, then stops.
+        let mut s = setup(vec![look(), look(), look(), look()], 100_000);
+        s.settings.stop_file = Some(stop);
+        let (outcome, _, _) = go(&s);
+        assert_eq!(outcome.stop, StopReason::Stopped);
+        assert_eq!(outcome.answer, None);
+        assert_eq!(s.server.requests().len(), 2);
     }
 
     #[test]

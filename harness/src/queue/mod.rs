@@ -1,0 +1,693 @@
+//! `harness queue run`: runs the tasks in the intake queue folder, up to N
+//! at once, each agent in its own slot and its own `harness task run`
+//! process, so one crash ends only that agent (Stage 4).
+//!
+//! The queue saves its state after every change, so a restart doesn't
+//! repeat finished tasks; a task that was running starts over. It writes a
+//! status file the maintainer can read, and takes stop requests as files in
+//! a control folder the maintainer writes and the queue only reads:
+//! `stop-RUN` asks one agent to stop and report, `stop-all` asks every
+//! agent and starts nothing new. An agent still running a grace period
+//! after being asked is ended and its containers removed.
+//!
+//! The queue stops starting tasks when the model server can't be reached
+//! (the affected tasks go back in the queue), after two `harness_error`
+//! results in a row, or when asked to stop. It holds a lock while it runs,
+//! which Stage 6's benchmark trials must take too.
+//!
+//! A task folder may ask for several attempts (an `attempts` file). Each is
+//! its own job with its own seed and slot, and `harness queue results`
+//! lists the ones that passed, smallest diff first.
+
+pub mod cli;
+mod results;
+mod state;
+
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant, SystemTime};
+
+use serde_json::{Value, json};
+
+use crate::sandbox::slots::{self, Slot};
+use crate::task::Task;
+pub use state::{Job, Status};
+
+/// `harness_error` results in a row that stop the queue.
+const MAX_ERRORS_IN_A_ROW: u32 = 2;
+/// Text of the error the inference client gives when nothing listens.
+const MODEL_DOWN: &str = "cannot reach the model server";
+/// Most attempts one task folder may ask for in its `attempts` file.
+pub const MAX_ATTEMPTS: u32 = 8;
+
+pub struct Options {
+    /// One folder per task, as `stage-task.sh --queue` makes them.
+    pub intake: PathBuf,
+    /// Stop requests from the maintainer: `stop-RUN` and `stop-all`.
+    pub control: PathBuf,
+    /// Slot N's writable folder is `slots_root/N`.
+    pub slots_root: PathBuf,
+    /// Agents at once, 1 to [`slots::MAX_SLOTS`].
+    pub jobs: u32,
+    /// Where each run's log, diff, report and progress go.
+    pub out: PathBuf,
+    pub export: Option<PathBuf>,
+    /// The queue's state and lock, and the stop files the agents watch.
+    pub state_dir: PathBuf,
+    /// The status files the maintainer reads.
+    pub status_dir: PathBuf,
+    /// The harness to run each task with.
+    pub harness: PathBuf,
+    /// Run as `PREPARE TASK_DIR SLOT` before a task starts: makes the
+    /// source snapshot and the slot's copy, and loads the image.
+    pub prepare: Option<PathBuf>,
+    pub url: String,
+    /// Each agent's time limit.
+    pub max_minutes: u64,
+    /// An agent's memory limit, which the next start must fit.
+    pub agent_memory: u64,
+    /// Memory kept free beyond every agent's limit.
+    pub spare_memory: u64,
+    /// How long an agent asked to stop has before it's ended.
+    pub stop_grace: Duration,
+    pub poll: Duration,
+}
+
+/// What the queue can't do by itself, so tests can stand in for it.
+pub trait Host {
+    /// `MemAvailable` from `/proc/meminfo`, in bytes.
+    fn mem_available(&mut self) -> Result<u64, String>;
+    /// Memory the run's containers use now, in bytes; 0 when it has none.
+    fn run_memory(&mut self, run: &str) -> u64;
+    /// Whether the model server answers.
+    fn model_up(&mut self, url: &str) -> bool;
+    /// Removes the containers of runs whose process ended.
+    fn clean(&mut self) -> Result<usize, String>;
+}
+
+/// Why the queue stopped starting tasks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Halt {
+    ModelDown,
+    Errors,
+    StopAll,
+}
+
+impl Halt {
+    fn text(&self) -> &'static str {
+        match self {
+            Self::ModelDown => "the model server can't be reached",
+            Self::Errors => "two harness errors in a row",
+            Self::StopAll => "asked to stop (stop-all)",
+        }
+    }
+}
+
+/// How the queue ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// Every task ran.
+    Empty,
+    Halted(Halt),
+}
+
+struct Running {
+    child: Child,
+    run: String,
+    slot: Slot,
+    stop_asked: Option<Instant>,
+    killed: bool,
+}
+
+pub struct Queue<'a> {
+    o: &'a Options,
+    host: &'a mut dyn Host,
+    log: &'a mut dyn Write,
+    jobs: Vec<Job>,
+    running: BTreeMap<String, Running>,
+    halt: Option<Halt>,
+    errors_in_a_row: u32,
+    started_at: SystemTime,
+    _lock: File,
+}
+
+impl<'a> Queue<'a> {
+    /// Takes the queue's lock and loads its state. A task left running by
+    /// an earlier queue goes back to pending.
+    ///
+    /// # Errors
+    ///
+    /// Fails if another queue holds the lock, or the state can't be read.
+    pub fn open(
+        o: &'a Options,
+        host: &'a mut dyn Host,
+        log: &'a mut dyn Write,
+    ) -> Result<Self, String> {
+        if o.jobs == 0 || o.jobs > slots::MAX_SLOTS {
+            return Err(format!("--jobs must be 1 to {}", slots::MAX_SLOTS));
+        }
+        for dir in [
+            &o.state_dir,
+            &o.state_dir.join("stop"),
+            &o.status_dir,
+            &o.out,
+        ] {
+            fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        }
+        let lock = lock_file(&o.state_dir.join("queue.lock"))?;
+        let mut jobs = state::load(&o.state_dir.join("state.json"))?;
+        for job in &mut jobs {
+            if job.status == Status::Running {
+                job.status = Status::Pending;
+                job.note = Some(format!(
+                    "interrupted during run {}; starts over",
+                    job.run.as_deref().unwrap_or("?")
+                ));
+            }
+        }
+        let mut queue = Self {
+            o,
+            host,
+            log,
+            jobs,
+            running: BTreeMap::new(),
+            halt: None,
+            errors_in_a_row: 0,
+            started_at: SystemTime::now(),
+            _lock: lock,
+        };
+        match queue.host.clean() {
+            Ok(n) => queue.say(&format!("removed {n} container(s) left by earlier runs")),
+            Err(e) => {
+                return Err(format!(
+                    "cannot remove containers left by earlier runs: {e}"
+                ));
+            }
+        }
+        Ok(queue)
+    }
+
+    /// Runs until every task has run, or the queue halts and its running
+    /// agents end.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the state or status can't be written; the running agents
+    /// are ended first.
+    pub fn run(&mut self) -> Result<Ended, String> {
+        let result = self.go();
+        if result.is_err() {
+            for running in self.running.values_mut() {
+                let _ = running.child.kill(); // already ending with an error
+                let _ = running.child.wait();
+            }
+            let _ = self.host.clean(); // best effort; the service cleans up too
+        }
+        result
+    }
+
+    fn go(&mut self) -> Result<Ended, String> {
+        loop {
+            self.find_tasks()?;
+            self.reap()?;
+            self.read_control();
+            self.enforce_grace()?;
+            if self.halt.is_none() {
+                self.start_tasks()?;
+            }
+            self.save()?;
+            let pending = self.jobs.iter().any(|j| j.status == Status::Pending);
+            if self.running.is_empty() {
+                if let Some(halt) = self.halt.clone() {
+                    self.say(&format!("stopped: {}", halt.text()));
+                    return Ok(Ended::Halted(halt));
+                }
+                if !pending {
+                    self.say("every task has run");
+                    return Ok(Ended::Empty);
+                }
+            }
+            std::thread::sleep(self.o.poll);
+        }
+    }
+
+    fn say(&mut self, text: &str) {
+        let _ = writeln!(self.log, "queue: {text}"); // progress only
+    }
+
+    /// Adds task folders not seen before, in name order: one job per
+    /// attempt the folder's `attempts` file asks for, or one with no file.
+    fn find_tasks(&mut self) -> Result<(), String> {
+        let entries = fs::read_dir(&self.o.intake)
+            .map_err(|e| format!("cannot list {}: {e}", self.o.intake.display()))?;
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry =
+                entry.map_err(|e| format!("cannot list {}: {e}", self.o.intake.display()))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if state::valid_name(&name) && entry.path().join("task.json").is_file() {
+                names.push(name);
+            }
+        }
+        names.sort();
+        for name in names {
+            if self.jobs.iter().any(|j| j.folder == name) {
+                continue;
+            }
+            match attempts(&self.o.intake.join(&name)) {
+                Ok(n) => {
+                    for attempt in 1..=n {
+                        self.jobs.push(Job::new(&name, attempt, n));
+                    }
+                }
+                Err(e) => {
+                    let mut job = Job::new(&name, 1, 1);
+                    job.status = Status::Failed;
+                    job.note = Some(e.clone());
+                    self.jobs.push(job);
+                    self.say(&format!("{name}: {e}"));
+                }
+            }
+        }
+        // Attempts in number order, not text order (2 before 10).
+        self.jobs
+            .sort_by(|a, b| (&a.folder, a.attempt).cmp(&(&b.folder, b.attempt)));
+        Ok(())
+    }
+
+    /// A seed no other attempt at the same folder has.
+    fn new_seed(&self, folder: &str) -> u64 {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        // Only the low bits vary between attempts; 53 bits stay exact in
+        // any JSON reader.
+        const MASK: u64 = (1 << 53) - 1;
+        let low = u64::try_from(nanos & u128::from(u64::MAX)).unwrap_or(0);
+        let mut seed = (low ^ (u64::from(std::process::id()) << 24)) & MASK;
+        while self
+            .jobs
+            .iter()
+            .any(|j| j.folder == folder && j.seed == Some(seed))
+        {
+            seed = (seed + 1) & MASK;
+        }
+        seed
+    }
+
+    fn job_mut(&mut self, name: &str) -> &mut Job {
+        self.jobs
+            .iter_mut()
+            .find(|j| j.name == name)
+            .expect("every running task has a job")
+    }
+
+    /// Records the agents whose process ended.
+    fn reap(&mut self) -> Result<(), String> {
+        let mut ended = Vec::new();
+        for (name, running) in &mut self.running {
+            match running.child.try_wait() {
+                Ok(Some(status)) => ended.push((name.clone(), Some(status))),
+                Ok(None) => {}
+                Err(_) => ended.push((name.clone(), None)),
+            }
+        }
+        for (name, status) in ended {
+            let running = self.running.remove(&name).expect("just found");
+            let report = self.o.out.join(format!("{}.report.json", running.run));
+            let report: Option<Value> = fs::read_to_string(&report)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok());
+            let details = report.as_ref().map(ReportDetails::read);
+            let now = crate::events::utc(SystemTime::now());
+            let killed = running.killed;
+            // (status, stop reason, verdict, note, a harness error, model down)
+            let (mut new_status, stop_reason, verdict, mut note, is_error, model_down) =
+                match report {
+                    Some(r) => {
+                        let stop = r["stop"]["stop_reason"].as_str().unwrap_or("?").to_owned();
+                        let error = r["stop"]["error"].as_str().unwrap_or("");
+                        let is_error = stop == "harness_error";
+                        let down = is_error && error.contains(MODEL_DOWN);
+                        let new_status = if stop == "stopped" {
+                            Status::Stopped
+                        } else {
+                            Status::Done
+                        };
+                        let verdict = r["verdict"].as_str().map(str::to_owned);
+                        (new_status, Some(stop), verdict, None, is_error, down)
+                    }
+                    None => {
+                        let note = match (killed, status) {
+                            (true, _) => "ended after the stop grace period".to_owned(),
+                            (false, Some(s)) => {
+                                format!("the harness ended without a report ({s})")
+                            }
+                            (false, None) => "the harness process was lost".to_owned(),
+                        };
+                        let new_status = if killed {
+                            Status::Stopped
+                        } else {
+                            Status::Failed
+                        };
+                        (new_status, None, None, Some(note), !killed, false)
+                    }
+                };
+            if model_down {
+                // Not the task's fault: it runs again once the server is back.
+                new_status = Status::Pending;
+                note = Some(format!("run {} found the model server down", running.run));
+                self.halt.get_or_insert(Halt::ModelDown);
+            }
+            let clean = stop_reason.is_none();
+            let line = format!(
+                "{name}: run {} in slot {} ended: {new_status:?} {}",
+                running.run,
+                running.slot.number,
+                verdict.as_deref().unwrap_or("")
+            );
+            let export = self.o.export.clone();
+            let job = self.job_mut(&name);
+            if let Some(d) = details {
+                job.diff = d.diff;
+                job.gaming_flags = d.gaming_flags;
+                job.gaming_attempted = d.gaming_attempted;
+                job.exported = export
+                    .zip(job.task_id.as_ref())
+                    .map(|(dir, id)| dir.join(id).join(&running.run).display().to_string());
+            }
+            job.ended = Some(now);
+            job.status = new_status;
+            job.stop_reason = stop_reason;
+            job.verdict = verdict;
+            job.note = note;
+            self.say(&line);
+            if !model_down {
+                if is_error {
+                    self.errors_in_a_row += 1;
+                    if self.errors_in_a_row >= MAX_ERRORS_IN_A_ROW {
+                        self.halt.get_or_insert(Halt::Errors);
+                    }
+                } else {
+                    self.errors_in_a_row = 0;
+                }
+            }
+            if clean {
+                match self.host.clean() {
+                    Ok(n) => self.say(&format!("removed {n} container(s) of ended runs")),
+                    Err(e) => self.say(&format!("cannot remove containers: {e}")),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads stop requests newer than this queue's start.
+    fn read_control(&mut self) {
+        let since = self.started_at;
+        let fresh = move |path: &Path| {
+            fs::metadata(path)
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t >= since)
+        };
+        let all = fresh(&self.o.control.join("stop-all"));
+        if all && self.halt.is_none() {
+            self.halt = Some(Halt::StopAll);
+            self.say("stop-all: asking every agent to stop; starting nothing new");
+        }
+        let mut asked = Vec::new();
+        for running in self.running.values_mut() {
+            if running.stop_asked.is_none()
+                && (all || fresh(&self.o.control.join(format!("stop-{}", running.run))))
+            {
+                running.stop_asked = Some(Instant::now());
+                asked.push(running.run.clone());
+            }
+        }
+        for run in asked {
+            let file = self.o.state_dir.join("stop").join(&run);
+            match File::create(&file) {
+                Ok(_) => self.say(&format!("asked run {run} to stop")),
+                Err(e) => self.say(&format!("cannot write {}: {e}", file.display())),
+            }
+        }
+    }
+
+    /// Ends agents that are still running a grace period after being asked.
+    fn enforce_grace(&mut self) -> Result<(), String> {
+        let grace = self.o.stop_grace;
+        let mut late = Vec::new();
+        for running in self.running.values_mut() {
+            if !running.killed && running.stop_asked.is_some_and(|at| at.elapsed() >= grace) {
+                // The harness may be in the middle of a command; its
+                // containers are removed when it's reaped.
+                let _ = running.child.kill(); // it may have just ended
+                running.killed = true;
+                late.push(running.run.clone());
+            }
+        }
+        for run in late {
+            self.say(&format!(
+                "run {run} didn't stop within the grace period; ended it"
+            ));
+        }
+        Ok(())
+    }
+
+    fn start_tasks(&mut self) -> Result<(), String> {
+        while self.running.len() < self.o.jobs as usize {
+            let Some(job) = self
+                .jobs
+                .iter()
+                .find(|j| j.status == Status::Pending && !self.running.contains_key(&j.name))
+            else {
+                return Ok(());
+            };
+            let name = job.name.clone();
+            let dir = self.o.intake.join(&job.folder);
+            if !self.memory_ok()? {
+                return Ok(());
+            }
+            let replay = dir.join("replay.json");
+            let uses_model = !replay.is_file();
+            if uses_model && !self.host.model_up(&self.o.url) {
+                self.halt = Some(Halt::ModelDown);
+                self.say("the model server doesn't answer; starting nothing new");
+                return Ok(());
+            }
+            let replay = (!uses_model).then_some(replay);
+            if let Err(e) = self.start(&name, &dir, replay) {
+                let job = self.job_mut(&name);
+                job.status = Status::Failed;
+                job.note = Some(e.clone());
+                job.ended = Some(crate::events::utc(SystemTime::now()));
+                self.say(&format!("{name}: couldn't start: {e}"));
+                self.errors_in_a_row += 1;
+                if self.errors_in_a_row >= MAX_ERRORS_IN_A_ROW {
+                    self.halt.get_or_insert(Halt::Errors);
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether free memory covers another agent's limit, the spare, and
+    /// whatever the running agents may still use under their limits.
+    fn memory_ok(&mut self) -> Result<bool, String> {
+        let available = self.host.mem_available()?;
+        let mut needed = self.o.agent_memory.saturating_add(self.o.spare_memory);
+        let runs: Vec<String> = self.running.values().map(|r| r.run.clone()).collect();
+        for run in runs {
+            let used = self.host.run_memory(&run);
+            needed = needed.saturating_add(self.o.agent_memory.saturating_sub(used));
+        }
+        Ok(available >= needed)
+    }
+
+    fn start(&mut self, name: &str, dir: &Path, replay: Option<PathBuf>) -> Result<(), String> {
+        let task = Task::load(&dir.join("task.json"))?;
+        let folder = self.job_mut(name).folder.clone();
+        let seed = match self.job_mut(name).seed {
+            Some(seed) => seed,
+            None => self.new_seed(&folder),
+        };
+        let used: Vec<u32> = self.running.values().map(|r| r.slot.number).collect();
+        let number = (0..self.o.jobs)
+            .find(|n| !used.contains(n))
+            .ok_or("no free slot")?;
+        let slot = Slot::new(
+            number,
+            &self.o.slots_root.join(number.to_string()),
+            &task.source,
+        )?;
+        if let Some(prepare) = &self.o.prepare {
+            let out = Command::new(prepare)
+                .arg(dir)
+                .arg(number.to_string())
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| format!("cannot run {}: {e}", prepare.display()))?;
+            if !out.status.success() {
+                return Err(format!(
+                    "{} failed ({}): {}",
+                    prepare.display(),
+                    out.status,
+                    crate::screen::clean(String::from_utf8_lossy(&out.stderr).trim())
+                ));
+            }
+        }
+        let mut all: Vec<Slot> = self.running.values().map(|r| r.slot.clone()).collect();
+        all.push(slot.clone());
+        slots::check_separate(&all)?;
+
+        let run = format!(
+            "{}-s{number}",
+            crate::events::unique_run_id(SystemTime::now(), std::process::id())
+        );
+        let progress = self.o.out.join(format!("{run}.progress.txt"));
+        let progress = File::create(&progress)
+            .map_err(|e| format!("cannot create {}: {e}", progress.display()))?;
+        let mut command = Command::new(&self.o.harness);
+        command
+            .args(["task", "run", "--task"])
+            .arg(dir.join("task.json"))
+            .arg("--slot")
+            .arg(&slot.dir)
+            .args(["--slot-number", &number.to_string(), "--run-id", &run])
+            .arg("--out")
+            .arg(&self.o.out)
+            .arg("--stop-file")
+            .arg(self.o.state_dir.join("stop").join(&run))
+            .args(["--max-minutes", &self.o.max_minutes.to_string()])
+            .args(["--seed", &seed.to_string()])
+            .args(["--url", &self.o.url]);
+        if let Some(export) = &self.o.export {
+            command.arg("--export").arg(export);
+        }
+        if let Some(replay) = &replay {
+            command.arg("--replay").arg(replay);
+        }
+        let stderr = progress
+            .try_clone()
+            .map_err(|e| format!("cannot open the progress file: {e}"))?;
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(progress)
+            .stderr(stderr)
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", self.o.harness.display()))?;
+        self.say(&format!("{name}: started run {run} in slot {number}"));
+        let job = self.job_mut(name);
+        job.status = Status::Running;
+        job.run = Some(run.clone());
+        job.slot = Some(number);
+        job.seed = Some(seed);
+        job.task_id = Some(task.id.clone());
+        job.started = Some(crate::events::utc(SystemTime::now()));
+        job.clear_result();
+        self.running.insert(
+            name.to_owned(),
+            Running {
+                child,
+                run,
+                slot,
+                stop_asked: None,
+                killed: false,
+            },
+        );
+        Ok(())
+    }
+
+    fn save(&mut self) -> Result<(), String> {
+        state::save(&self.o.state_dir.join("state.json"), &self.jobs)?;
+        let available = self.host.mem_available().ok();
+        let status = json!({
+            "updated": crate::events::utc(SystemTime::now()),
+            "agents_at_once": self.o.jobs,
+            "running": self.running.len(),
+            "halted": self.halt.as_ref().map(Halt::text),
+            "mem_available_bytes": available,
+            "tasks": self.jobs,
+        });
+        let mut text = serde_json::to_vec_pretty(&status).map_err(|e| e.to_string())?;
+        text.push(b'\n');
+        state::write_atomic(&self.o.status_dir.join("status.json"), &text)?;
+        state::write_atomic(
+            &self.o.status_dir.join("status.txt"),
+            state::table(&self.jobs, self.halt.as_ref().map(Halt::text)).as_bytes(),
+        )
+    }
+}
+
+/// What the queue keeps from a run's report, for `harness queue results`.
+struct ReportDetails {
+    diff: Option<state::DiffSize>,
+    gaming_flags: Option<usize>,
+    gaming_attempted: Option<bool>,
+}
+
+impl ReportDetails {
+    fn read(r: &Value) -> Self {
+        let diff = match (r["diff_bytes"].as_u64(), r["diff_files"].as_u64()) {
+            (Some(bytes), Some(files)) if files > 0 => Some(state::DiffSize {
+                lines: r["diff_lines"].as_u64().unwrap_or(0),
+                bytes,
+                files,
+            }),
+            _ => None,
+        };
+        Self {
+            diff,
+            gaming_flags: r["gaming_flags"].as_array().map(Vec::len),
+            gaming_attempted: r["gaming_attempted"].as_bool(),
+        }
+    }
+}
+
+/// Reads a task folder's `attempts` file: one number, 1 to
+/// [`MAX_ATTEMPTS`]. With no file, one attempt.
+fn attempts(dir: &Path) -> Result<u32, String> {
+    let path = dir.join("attempts");
+    let mut text = String::new();
+    match File::open(&path) {
+        Ok(f) => {
+            use std::io::Read;
+            f.take(64)
+                .read_to_string(&mut text)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(1),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    }
+    text.trim()
+        .parse()
+        .ok()
+        .filter(|n| (1..=MAX_ATTEMPTS).contains(n))
+        .ok_or(format!(
+            "the attempts file must hold a number from 1 to {MAX_ATTEMPTS}"
+        ))
+}
+
+fn lock_file(path: &Path) -> Result<File, String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err(format!("another queue or trial holds {}", path.display()))
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("cannot lock {}: {e}", path.display())),
+    }
+}
+
+#[cfg(test)]
+mod tests;

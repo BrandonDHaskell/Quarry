@@ -25,6 +25,11 @@ intake_repo=/home/quarry-intake/polyfetch.git
 # New folders and files inherit the export folder's group. Don't chmod a
 # folder: quarry isn't in that group, so the kernel would drop the
 # set-group-ID bit, and later files would lose the group.
+# lock.sh is checked on its own; CI runs shellcheck without -x.
+# shellcheck disable=SC1091
+. "$here/lock.sh"
+take_quarry_lock || { echo "verify.sh: another Quarry service is running" >&2; exit 1; }
+
 umask 0027
 reports=/home/quarry-export/reports
 mkdir -p "$reports"

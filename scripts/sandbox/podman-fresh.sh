@@ -7,7 +7,19 @@
 # keeps that run's mount namespace: its private /tmp and its settings, such
 # as a read-only /proc/sys. Ending it makes the next podman command start a
 # fresh one in the current run. Run only between runs: one run at a time.
+# Refuses (exit 1) while another Quarry service holds the shared lock, so a
+# second service can't start beside a running one. after-run.sh, which
+# already holds the lock, sets QUARRY_LOCK_HELD.
 set -euo pipefail
+
+here=$(dirname "$(readlink -f "$0")")
+# lock.sh is checked on its own; CI runs shellcheck without -x.
+# shellcheck disable=SC1091
+. "$here/lock.sh"
+if [ -z "${QUARRY_LOCK_HELD:-}" ] && ! take_quarry_lock; then
+  echo "podman-fresh.sh: another Quarry service is running; not starting beside it" >&2
+  exit 1
+fi
 
 pidfile=${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is not set}/libpod/tmp/pause.pid
 [ -f "$pidfile" ] || exit 0

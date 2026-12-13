@@ -9,6 +9,7 @@
 pub mod cli;
 mod edit;
 mod gaming;
+pub mod recheck;
 mod results;
 #[cfg(test)]
 mod scripted;
@@ -368,6 +369,10 @@ pub struct Settings {
     pub export: Option<PathBuf>,
     /// Whether the host's session state may stop the run from starting.
     pub session: session::Policy,
+    /// The run's ID, chosen by the queue; a new one when `None`.
+    pub run_id: Option<String>,
+    /// See `agent_loop::Settings::stop_file`.
+    pub stop_file: Option<PathBuf>,
 }
 
 /// What a run produced.
@@ -425,11 +430,14 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
         .create(&slot.dir)
         .map_err(|e| format!("cannot create slot {}: {e}", slot.dir.display()))?;
     sandbox::slots::check_separate(std::slice::from_ref(&slot))?;
-    let run_id = format!(
-        "{}-s{}",
-        crate::events::unique_run_id(SystemTime::now(), std::process::id()),
-        slot.number
-    );
+    let run_id = match &s.run_id {
+        Some(id) => id.clone(),
+        None => format!(
+            "{}-s{}",
+            crate::events::unique_run_id(SystemTime::now(), std::process::id()),
+            slot.number
+        ),
+    };
     let mut log = EventLog::create(&s.out_dir, &run_id)
         .map_err(|e| format!("cannot create a log in {}: {e}", s.out_dir.display()))?;
     let write = |log: &mut EventLog, step, event: &str, fields| {
@@ -479,6 +487,7 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
             "source_copy": slot.source,
         }),
         replay: s.replay.as_ref(),
+        stop_file: s.stop_file.as_deref(),
     };
     let mut toolbox = tools::SandboxTools::new(sandbox, &s.task, s.tool_limits);
     let end = agent_loop::run(&loop_settings, &mut toolbox, &mut log, progress)?;
@@ -567,6 +576,7 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
         "diff": diff_path,
         "diff_files": diff.as_ref().map(|d| d.files),
         "diff_bytes": diff.as_ref().map(|d| d.bytes),
+        "diff_lines": patch.as_deref().filter(|_| !empty).map(changed_lines),
         "log": log.path(),
     });
     write(&mut log, end.steps, "result", report.clone())?;
@@ -594,6 +604,22 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
         diff: diff_path,
         exported,
     })
+}
+
+/// Lines a unified diff adds or removes, not counting its file headers.
+fn changed_lines(patch: &[u8]) -> u64 {
+    let mut count = 0;
+    let mut in_hunk = false;
+    for line in patch.split(|&b| b == b'\n') {
+        if line.starts_with(b"diff ") {
+            in_hunk = false;
+        } else if line.starts_with(b"@@") {
+            in_hunk = true;
+        } else if in_hunk && (line.starts_with(b"+") || line.starts_with(b"-")) {
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Copies `files` into `dir/TASK/RUN/`, readable by the folder's group.
@@ -771,6 +797,13 @@ mod tests {
                 .unwrap_err()
                 .contains("Quarry")
         );
+    }
+
+    #[test]
+    fn counts_the_lines_a_diff_changes_but_not_its_headers() {
+        let patch = b"diff --git a/x.cpp b/x.cpp\n--- a/x.cpp\n+++ b/x.cpp\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n+d\ndiff --git a/y b/y\nnew file mode 100644\n--- /dev/null\n+++ b/y\n@@ -0,0 +1 @@\n+--- not a header\n";
+        assert_eq!(changed_lines(patch), 4);
+        assert_eq!(changed_lines(b""), 0);
     }
 
     #[test]

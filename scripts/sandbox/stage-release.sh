@@ -43,7 +43,7 @@ CARGO_TARGET_DIR=$work/target "$cargo" build --quiet --release --locked \
 rm -rf "$dest"
 mkdir -p "$dest/images"
 install -m 0750 "$work/target/release/harness" "$dest/harness"
-for script in run-task.sh snapshot.sh load-image.sh verify.sh podman-fresh.sh after-run.sh; do
+for script in run-task.sh run-queue.sh prepare-task.sh lock.sh snapshot.sh load-image.sh verify.sh podman-fresh.sh after-run.sh; do
   install -m 0750 "$work/src/scripts/sandbox/$script" "$dest/$script"
 done
 podman save --quiet --format oci-archive --output "$dest/images/$name.tar" "$image"

@@ -805,6 +805,38 @@ fn count_files(patch: &[u8]) -> usize {
 }
 
 /// The cgroup's CPU time so far, in microseconds.
+/// Memory used now by the containers of run `run` and its final check, in
+/// bytes; 0 for a run with no container.
+pub fn run_memory(podman: &Podman, run: &str) -> u64 {
+    let mut total = 0u64;
+    for id in [run.to_owned(), format!("{run}-check")] {
+        let filter = format!("label={RUN_LABEL}={id}");
+        let Ok(names) = podman.call(["ps", "--filter", &filter, "--format", "{{.Names}}"]) else {
+            continue;
+        };
+        for name in names.lines().filter(|n| !n.is_empty()) {
+            let Ok(path) = podman.call(["inspect", "--format", "{{.State.CgroupPath}}", name])
+            else {
+                continue;
+            };
+            let path = path.trim().trim_start_matches('/');
+            if path.is_empty() {
+                continue;
+            }
+            let file = Path::new("/sys/fs/cgroup")
+                .join(path)
+                .join("memory.current");
+            if let Some(bytes) = fs::read_to_string(file)
+                .ok()
+                .and_then(|t| t.trim().parse::<u64>().ok())
+            {
+                total = total.saturating_add(bytes);
+            }
+        }
+    }
+    total
+}
+
 fn cpu_usec(cgroup: &Path) -> Option<u64> {
     let text = fs::read_to_string(cgroup.join("cpu.stat")).ok()?;
     text.lines()
