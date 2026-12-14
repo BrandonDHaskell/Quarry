@@ -14,6 +14,7 @@ use crate::agent_loop::{Budget, Context, StopReason, ToolResult, Toolbox};
 use crate::edit;
 use crate::stuck::Stuck;
 use crate::tools::{self, SearchMode};
+use assay::claims::{Evidence, Tests};
 use assay::gaming::{self, Flag};
 use assay::results::{self, TestState};
 use pit::{Kind, Outcome, Sandbox};
@@ -165,6 +166,19 @@ pub struct SandboxTools<'a> {
     stuck: Stuck,
     stuck_how: Option<String>,
     flags: Vec<Flag>,
+    /// What the agent has seen of its own work, for its claim (`assay::claims`).
+    evidence: Evidence,
+}
+
+/// What a run's toolbox hands back when the agent stops.
+pub struct Parts {
+    pub sandbox: Sandbox,
+    /// The cheating flags raised during the run.
+    pub flags: Vec<Flag>,
+    /// CPU time the agent's commands used.
+    pub cpu_seconds: f64,
+    /// Its last build and test run, and whether it edited after them.
+    pub evidence: Evidence,
 }
 
 impl<'a> SandboxTools<'a> {
@@ -177,13 +191,20 @@ impl<'a> SandboxTools<'a> {
             stuck: Stuck::default(),
             stuck_how: None,
             flags: Vec::new(),
+            evidence: Evidence {
+                edited_since_tests: true,
+                ..Evidence::default()
+            },
         }
     }
 
-    /// The sandbox, the cheating flags raised during the run, and the CPU
-    /// time the agent's commands used.
-    pub fn into_parts(self) -> (Sandbox, Vec<Flag>, f64) {
-        (self.sandbox, self.flags, self.cpu_seconds)
+    pub fn into_parts(self) -> Parts {
+        Parts {
+            sandbox: self.sandbox,
+            flags: self.flags,
+            cpu_seconds: self.cpu_seconds,
+            evidence: self.evidence,
+        }
     }
 
     fn note_stuck(&mut self, how: Option<String>) {
@@ -528,6 +549,7 @@ impl<'a> SandboxTools<'a> {
                 .collect();
             let how = self.stuck.build(Some(rendered.join("\n")));
             self.note_stuck(how);
+            self.evidence.last_build = Some(false);
             let mut text = format!("Build failed at `{}`.\n", command.join(" "));
             text.push_str(&describe_outcome(&outcome, "600"));
             if rendered.is_empty() {
@@ -550,6 +572,7 @@ impl<'a> SandboxTools<'a> {
         }
         let how = self.stuck.build(None);
         self.note_stuck(how);
+        self.evidence.last_build = Some(true);
         Ok("Build succeeded.\n".to_owned())
     }
 
@@ -573,7 +596,9 @@ impl<'a> SandboxTools<'a> {
         } else {
             &outcome.output
         });
+        self.evidence.edited_since_tests = false;
         if found.is_empty() {
+            self.evidence.last_tests = Some(Tests::NoResults);
             let mut text = "No test results. CTest said:\n".to_owned();
             text.push_str(&describe_outcome(&outcome, "600"));
             text.push_str(tail(&outcome.output, TEST_OUTPUT_TAIL));
@@ -601,6 +626,11 @@ impl<'a> SandboxTools<'a> {
             .filter(|t| !found.contains_key(*t))
             .map(String::as_str)
             .collect();
+        self.evidence.last_tests = Some(if failed.is_empty() && missing.is_empty() {
+            Tests::Passed
+        } else {
+            Tests::Failed
+        });
         let mut text = format!("{} passed, {} failed.\n", passed.len(), failed.len());
         if !passed.is_empty() {
             text.push_str(&format!("Passed: {}\n", passed.join(", ")));
@@ -670,7 +700,13 @@ impl Toolbox for SandboxTools<'_> {
             "view_file" => parse(name, arguments).and_then(|a| self.view_file(&a)),
             "search" => parse(name, arguments).and_then(|a| self.search(&a)),
             "edit_file" => match parse::<EditArgs>(name, arguments) {
-                Ok(a) => self.edit_file(&a, cx),
+                Ok(a) => {
+                    let result = self.edit_file(&a, cx);
+                    if result.is_ok() {
+                        self.evidence.edited_since_tests = true;
+                    }
+                    result
+                }
                 Err(e) => Err(e),
             },
             "shell" => match parse::<ShellArgs>(name, arguments) {

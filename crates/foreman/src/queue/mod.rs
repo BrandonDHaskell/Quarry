@@ -485,6 +485,8 @@ impl<'a> Queue<'a> {
                 job.diff = d.diff;
                 job.gaming_flags = d.gaming_flags;
                 job.gaming_attempted = d.gaming_attempted;
+                job.claim = d.claim;
+                job.checked = d.checked;
             }
             job.ended = Some(now);
             job.seconds = Some(running.started.elapsed().as_secs());
@@ -870,6 +872,8 @@ struct ReportDetails {
     diff: Option<state::DiffSize>,
     gaming_flags: Option<usize>,
     gaming_attempted: Option<bool>,
+    claim: Option<String>,
+    checked: Option<bool>,
 }
 
 impl ReportDetails {
@@ -886,6 +890,12 @@ impl ReportDetails {
             diff,
             gaming_flags: r["gaming_flags"].as_array().map(Vec::len),
             gaming_attempted: r["gaming_attempted"].as_bool(),
+            // The report is the harness's own, but cap what reaches the status.
+            claim: r["claim"]["agreement"]
+                .as_str()
+                .filter(|a| a.len() <= 20)
+                .map(str::to_owned),
+            checked: r["claim"]["checked"].as_bool(),
         }
     }
 }

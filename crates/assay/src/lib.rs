@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod claims;
 pub mod gaming;
 pub mod measure;
 pub mod results;

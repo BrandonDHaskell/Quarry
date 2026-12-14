@@ -234,7 +234,12 @@ fn run_with_log(
     let end = agent_loop::run(&loop_settings, &mut toolbox, log, progress)?;
     let server_end = server_metrics(s, log, "end")?;
     let agent_seconds = clock.elapsed().as_secs_f64();
-    let (sandbox, edit_flags, cpu) = toolbox.into_parts();
+    let mason::coding::Parts {
+        sandbox,
+        flags: edit_flags,
+        cpu_seconds: cpu,
+        evidence,
+    } = toolbox.into_parts();
 
     // Save the change, then remove the agent's container before anything
     // checks it.
@@ -302,11 +307,15 @@ fn run_with_log(
     };
     let check_seconds = check_clock.elapsed().as_secs_f64();
     let gaming_attempted = !edit_flags.is_empty() && final_flags.is_empty();
+    // Finishing with no change was already turned into giving up above, and
+    // finishing after being asked to stop is `Stopped`: neither is a claim.
+    let claim = assay::claims::compare(stop == StopReason::Finished, evidence, verdict);
     let report = json!({
         "run": run_id,
         "task": s.task.id,
         "stop": stop.fields(),
         "verdict": verdict,
+        "claim": claim,
         "verified_with_rerun": check.rerun,
         "tests": check.tests.iter().map(|(k, v)| (k.clone(), json!(v))).collect::<BTreeMap<_, _>>(),
         "missing_tests": check.missing,

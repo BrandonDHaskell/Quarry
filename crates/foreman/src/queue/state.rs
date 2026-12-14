@@ -65,6 +65,13 @@ pub struct Job {
     /// The model server while the run was going; `None` if it wasn't read.
     #[serde(default)]
     pub model_server: Option<ServerDuringRun>,
+    /// From the report: the agent's claim against the verdict (`agree`,
+    /// `overclaim`, `underclaim`, `unknown`), and whether its own tests
+    /// passed after its last edit. `None` for reports from before claims.
+    #[serde(default)]
+    pub claim: Option<String>,
+    #[serde(default)]
+    pub checked: Option<bool>,
 }
 
 /// The model server's counters cover the whole server, so with several
@@ -118,6 +125,8 @@ impl Job {
             seconds: None,
             lowest_mem_available_bytes: None,
             model_server: None,
+            claim: None,
+            checked: None,
         }
     }
 
@@ -134,6 +143,8 @@ impl Job {
         self.seconds = None;
         self.lowest_mem_available_bytes = None;
         self.model_server = None;
+        self.claim = None;
+        self.checked = None;
     }
 
     /// Whether it passed the final check and the cheating scan raised no
