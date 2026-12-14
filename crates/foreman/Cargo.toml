@@ -1,0 +1,20 @@
+[package]
+name = "foreman"
+description = "Running work: one task, a recheck, the queue, the session check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ledger.workspace = true
+model.workspace = true
+pit.workspace = true
+task.workspace = true
+assay.workspace = true
+mason.workspace = true
+
+[dev-dependencies]
+testkit.workspace = true

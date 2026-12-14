@@ -12,16 +12,22 @@ The build plan decides the order of work. The design doc and runbook decide how 
 
 ## Layout
 
+Quarry is divided into named parts, one crate each; `docs/components.md` says what each does and which parts it may use.
+
 | Path | Contents |
 |---|---|
-| `harness/src/inference.rs` | Streaming client for the model server |
-| `harness/src/chat.rs` | `harness chat` |
-| `harness/src/agent_loop.rs` | The agent loop shared by `harness agent` and `harness task` |
-| `harness/src/sandbox/` | The locked-down container (Stage 2) |
-| `harness/src/task/` | `harness task`: coding tools, cheating scan, final check (Stage 3) |
-| `harness/src/main.rs` | Command line |
+| `crates/ledger/` | The record: event log, export, build commit, safe display |
+| `crates/pit/` | The locked-down container: limits, slots, isolation checks (`quarry sandbox`) |
+| `crates/model/` | The model-server client, replays, `quarry chat` |
+| `crates/task/` | The task definition (`task.json`) |
+| `crates/assay/` | Judging a diff: final check, test results, cheating scan |
+| `crates/mason/` | The agent: loop, tools, prompts (`quarry agent`) |
+| `crates/foreman/` | Running work: `quarry task`, `quarry queue`, the session check |
+| `crates/quarry/` | The command line |
+| `crates/testkit/` | Test helpers |
 | `scripts/serve-qwen.sh` | Starts and stops the model server (a system service) |
-| `scripts/host/` | Host setup scripts the maintainer runs as root |
+| `scripts/bedrock/` | Host setup, releases and the checklist, run by the maintainer |
+| `scripts/pit/`, `scripts/foreman/` | Scripts the services run as `quarry`, and staging scripts |
 | `docs/implementation/build-plan/` | Overview and one document per stage |
 | `docs/implementation/site/` | Host-specific notes, gitignored |
 
@@ -30,10 +36,10 @@ The build plan decides the order of work. The design doc and runbook decide how 
 Rust is installed through rustup and may not be on `PATH`, so use the full path. Run from the repo root:
 
 ```bash
-~/.cargo/bin/cargo fmt --manifest-path harness/Cargo.toml
-~/.cargo/bin/cargo clippy --manifest-path harness/Cargo.toml --all-targets --locked -- -D warnings
-~/.cargo/bin/cargo test --manifest-path harness/Cargo.toml --locked
-~/.cargo/bin/cargo build --manifest-path harness/Cargo.toml --release --locked
+~/.cargo/bin/cargo fmt
+~/.cargo/bin/cargo clippy --all-targets --locked -- -D warnings
+~/.cargo/bin/cargo test --locked
+~/.cargo/bin/cargo build --release --locked
 scripts/serve-qwen.sh status    # start, stop and logs use sudo: the maintainer runs them
 ```
 

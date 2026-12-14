@@ -394,7 +394,7 @@ While agent work runs, keep nothing of yours live on the machine beyond an SSH s
 3. **No IDE backends.** Stop remote IDE servers (JetBrains Gateway, VS Code Server) before a run; they keep your project files open and hold memory.
 4. **No lingering services of yours.** `systemctl --user list-units --type=service` should show nothing that touches the network or your files, and `loginctl show-user "$OPERATOR" -p Linger` should print `Linger=no`.
 5. **One outbound path.** Turn off Wi-Fi on a host that also has a wired link, so the only route out is the one you expect. The `quarry` rules match on socket owner, not interface, so they hold either way; this narrows everything else.
-6. **Record it, and refuse otherwise.** Each `harness task run` logs the active systemd targets, the accounts with lingering on and the open login sessions. A run that uses the model refuses to start while `graphical.target` is active or any account other than the harness's own lingers. Scripted replays only record.
+6. **Record it, and refuse otherwise.** Each `quarry task run` logs the active systemd targets, the accounts with lingering on and the open login sessions. A run that uses the model refuses to start while `graphical.target` is active or any account other than the harness's own lingers. Scripted replays only record.
 
 ## Verification checklist
 
