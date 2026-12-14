@@ -12,7 +12,7 @@ This is the order for building Quarry. The goal of the early stages is a working
 | [3. Coding agent](stage-3-coding-agent.md) | Secure Docker access, then let Qwen edit, build and test code | Done |
 | [4. Parallel agents](stage-4-parallel-agents.md) | Run two, then four, agents that can't affect each other | Done |
 | [Interlude: named parts](components-refactor.md) | Divide Quarry into named parts, one crate each ([components](../../components.md)) | Done |
-| [Interlude: assay](assay.md) | Know more about a diff than "its tests pass": claims, an answer key, behaviour tests, scope | Plan |
+| [Interlude: assay](assay.md) | Know more about a diff than "its tests pass": claims, an answer key, behaviour tests, scope | In progress |
 | [5. LibreOffice](stage-5-libreoffice.md) | Work on a very large C++ project | Not started |
 | [6. Benchmark](stage-6-benchmark.md) | Measure which harness choices help | Not started |
 

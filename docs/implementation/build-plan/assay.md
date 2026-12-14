@@ -2,7 +2,7 @@
 
 **Goal:** know more about a diff than "its tests pass". Did the agent say it was done when it wasn't? Does the checker give the right verdict for diffs whose answer is known? How does the fix behave beyond the task's tests, and how far does it reach beyond the bug?
 
-**Status:** Plan, waiting for the maintainer's approval.
+**Status:** In progress. Plan approved by the maintainer on December 14, 2026.
 
 **Needs:** the named parts ([components-refactor.md](components-refactor.md)). Stage 4 is done.
 
@@ -101,4 +101,6 @@ Stage 4's sixteen speed runs all ended `verified_success`, yet one concurrency f
 
 ## Decisions and notes
 
-- **Plan written** December 14, 2026, after the maintainer chose to build `assay` before Stage 5.
+- **Plan written** December 14, 2026, after the maintainer chose to build `assay` before Stage 5, and approved the same day with both recommendations:
+  - **Hashing:** the `sha2` crate.
+  - **A structured claim from the agent:** left for Stage 6.
