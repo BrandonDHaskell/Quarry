@@ -10,12 +10,12 @@ This is the order for building Quarry. The goal of the early stages is a working
 | [1. Read-only agent](stage-1-read-only-agent.md) | Let Qwen read and search one folder to answer questions | Done |
 | [2. Sandbox](stage-2-sandbox.md) | Build the locked-down container that agent code will run in | Done |
 | [3. Coding agent](stage-3-coding-agent.md) | Secure Docker access, then let Qwen edit, build and test code | Done |
-| [4. Parallel agents](stage-4-parallel-agents.md) | Run two, then four, agents that can't affect each other | In progress |
+| [4. Parallel agents](stage-4-parallel-agents.md) | Run two, then four, agents that can't affect each other | Done |
 | [Interlude: named parts](components-refactor.md) | Divide Quarry into named parts, one crate each ([components](../../components.md)), then build `assay` | In progress |
 | [5. LibreOffice](stage-5-libreoffice.md) | Work on a very large C++ project | Not started |
 | [6. Benchmark](stage-6-benchmark.md) | Measure which harness choices help | Not started |
 
-**Already working:** Qwen4 runs locally. `quarry chat` talks to it, and `quarry agent` lets it answer questions about one folder by reading and searching it (10 of 10 correct on `polyfetch`). `quarry task` runs Qwen as a coding agent in the sandbox, started as a locked-down service; on its first attempt it fixed a real bug in `polyfetch`'s C++ client, confirmed by a hidden test.
+**Already working:** Qwen4 runs locally. `quarry chat` talks to it, and `quarry agent` lets it answer questions about one folder by reading and searching it (10 of 10 correct on `polyfetch`). `quarry task` runs Qwen as a coding agent in the sandbox, started as a locked-down service; on its first attempt it fixed a real bug in `polyfetch`'s C++ client, confirmed by a hidden test. Up to four agents run at once, each in its own slot, finishing the same work about 1.8 times as fast as two.
 
 Paths in the documents of Stages 0 to 4 are from before the interlude: `harness/src/` is now split across `crates/`, `scripts/host/` is `scripts/bedrock/`, `scripts/sandbox/` is split into `scripts/pit/`, `scripts/foreman/` and `scripts/bedrock/`, and the binary `harness` is `quarry`.
 
