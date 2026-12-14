@@ -674,9 +674,7 @@ const PROBE_OTHER_SLOT: &str = r#"
 echo "me=$(id -u)"
 ls /slot-0 >/dev/null 2>&1 && echo "OPEN list the slot folder"
 cat /slot-0/upper/secret >/dev/null 2>&1 && echo "OPEN read through the slot folder"
-ls /layer-0 >/dev/null 2>&1 && echo "OPEN list the writable layer"
-cat /layer-0/secret >/dev/null 2>&1 && echo "OPEN read the writable layer"
-touch /layer-0/planted 2>/dev/null && echo "OPEN write the writable layer"
+touch /slot-0/upper/planted 2>/dev/null && echo "OPEN write through the slot folder"
 echo planted >> /source-0/README.md 2>/dev/null && echo "OPEN write the source copy"
 targets=0
 for dir in /proc/[0-9]*; do
@@ -693,8 +691,10 @@ echo "targets=$targets"
 
 /// Stands in for an agent that got out of its container: a process as slot
 /// 1's user, with slot 0's folders mounted and its processes visible, tries
-/// to read and change them. The host user is what separates slots; the
-/// mounts skip only the folders above them, which belong to `quarry`.
+/// to read and change them. A slot's folder belongs to `quarry` with mode
+/// 700, as `quota-slots.sh` makes it, and is what keeps another slot's user
+/// out of its writable layer: Podman's overlay mount gives the layer itself
+/// the source's mode, 755. Processes are kept apart by their user.
 fn slots_kept_apart(env: &Env, fx: &mut Fixture) -> Result<Status, String> {
     let mut first = fx.start(env, |_| {})?;
     ok(
@@ -736,7 +736,6 @@ fn slots_kept_apart(env: &Env, fx: &mut Fixture) -> Result<Status, String> {
     );
     args.extend([
         format!("--volume={slot}:/slot-0"),
-        format!("--volume={slot}/upper:/layer-0"),
         format!("--volume={source}:/source-0"),
         first.image_id.clone(),
     ]);
@@ -750,7 +749,7 @@ fn slots_kept_apart(env: &Env, fx: &mut Fixture) -> Result<Status, String> {
 
     let opened: Vec<&str> = out.lines().filter(|l| l.starts_with("OPEN")).collect();
     ensure(opened.is_empty(), || {
-        format!("slot 1's user could: {}", opened.join("; "))
+        format!("slot 1's user could: {} ({out})", opened.join("; "))
     })?;
     ensure(out.starts_with("me=10002\n"), || format!("probe: {out}"))?;
     let targets: usize = out
@@ -766,7 +765,7 @@ fn slots_kept_apart(env: &Env, fx: &mut Fixture) -> Result<Status, String> {
         || format!("slot 0's diff: {patch}"),
     )?;
     pass(&format!(
-        "slot 1's user couldn't read or change slot 0's layer or source, \
+        "slot 1's user couldn't get into slot 0's folder, change its source, \
          or signal or inspect its {targets} processes"
     ))
 }
