@@ -71,6 +71,19 @@ pub fn render(jobs: &[Job]) -> String {
             attempts.len(),
             passed.len()
         ));
+        let claimed = |what: &str| {
+            attempts
+                .iter()
+                .filter(|j| j.claim.as_deref() == Some(what))
+                .count()
+        };
+        let (over, under) = (claimed("overclaim"), claimed("underclaim"));
+        if over + under > 0 {
+            out.push_str(&format!(
+                "  the agent's claim disagreed with the verdict {} time(s): {over} overclaim(s), {under} underclaim(s)\n",
+                over + under
+            ));
+        }
         for (rank, job) in passed.iter().enumerate() {
             out.push_str(&format!(
                 "  {}. {}  run {}  seed {}{}\n",
@@ -93,6 +106,11 @@ pub fn render(jobs: &[Job]) -> String {
                 out.push_str(
                     "     note: during the run it changed a protected file or used a \
                      cheating pattern; the final diff doesn't\n",
+                );
+            }
+            if job.checked == Some(false) {
+                out.push_str(
+                    "     note: it finished without its own tests passing after its last edit\n",
                 );
             }
         }
@@ -142,8 +160,12 @@ fn outcome(job: &Job) -> String {
                 // Recorded by a queue that didn't keep the flags.
                 None => ", cheating flags not recorded: read its report".to_owned(),
             };
+            let claim = match job.claim.as_deref() {
+                Some(c @ ("overclaim" | "underclaim")) => format!(", {c}"),
+                _ => String::new(),
+            };
             format!(
-                "{verdict} (stop: {}){flags}",
+                "{verdict} (stop: {}){flags}{claim}",
                 job.stop_reason.as_deref().unwrap_or("?")
             )
         }
@@ -251,5 +273,36 @@ mod tests {
         fs::write(&path, "{\"tasks\": 3}").unwrap();
         assert!(load(&path).is_err());
         assert!(load(&scratch.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn counts_claims_that_disagree_and_notes_unchecked_ones() {
+        let mut good = done("timeout", 1, 3, "verified_success", 2);
+        good.claim = Some("agree".to_owned());
+        good.checked = Some(false);
+        let mut over = done("timeout", 2, 3, "failed", 5);
+        over.claim = Some("overclaim".to_owned());
+        let mut under = done("timeout", 3, 3, "verified_success", 9);
+        under.claim = Some("underclaim".to_owned());
+        under.gaming_flags = Some(1);
+        let text = render(&[good, over, under]);
+        assert!(
+            text.contains("disagreed with the verdict 2 time(s): 1 overclaim(s), 1 underclaim(s)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("finished without its own tests passing after its last edit"),
+            "{text}"
+        );
+        assert!(
+            text.contains("failed (stop: finished), overclaim"),
+            "{text}"
+        );
+        // Reports from before claims show nothing new.
+        let old = render(&[done("timeout", 1, 1, "verified_success", 2)]);
+        assert!(
+            !old.contains("claim") && !old.contains("its own tests"),
+            "{old}"
+        );
     }
 }

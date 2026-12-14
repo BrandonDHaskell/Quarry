@@ -22,16 +22,19 @@ Stage 4's sixteen speed runs all ended `verified_success`, yet one concurrency f
 ## Work items
 
 **1. Claims against verdicts**
-- [ ] Record the agent's claim, read from its run:
+- [x] Record the agent's claim, read from its run:
   - whether it finished or gave up (calling `finish` is the claim "this is done");
   - whether its last `build` succeeded;
-  - whether its last `run_tests` passed, failed, or never ran.
-- [ ] Compare the claim with the verdict and record one of these:
+  - whether its last `run_tests` passed, failed, or gave no results;
+  - whether it applied an edit after them.
+- [x] Compare the claim with the verdict and record one of these:
   - `agree`;
-  - `overclaim`: it finished, but the check failed;
-  - `unchecked`: it finished without running the tests after its last edit;
-  - `underclaim`: it gave up, but the diff passed.
-- [ ] Add the claim and its comparison to the report, and a disagreement count to `quarry queue results`.
+  - `overclaim`: it finished, but the diff failed or was gamed;
+  - `underclaim`: it gave up, but the diff passed;
+  - `unknown`: the diff wasn't verified or no longer applies.
+
+  Beside it, `checked` says whether its own tests passed after its last edit.
+- [x] Add the claim to the report. `quarry queue results` counts the disagreements for each task and notes a passing attempt that finished unchecked.
 
 **2. An answer key for the checker**
 - [ ] For the scripted fixture project the container tests already use, write four diffs with known verdicts:
@@ -104,3 +107,4 @@ Stage 4's sixteen speed runs all ended `verified_success`, yet one concurrency f
 - **Plan written** December 14, 2026, after the maintainer chose to build `assay` before Stage 5, and approved the same day with both recommendations:
   - **Hashing:** the `sha2` crate.
   - **A structured claim from the agent:** left for Stage 6.
+- **Unchecked is its own field, December 14, 2026:** the plan had `unchecked` as a fourth outcome beside `agree`, `overclaim` and `underclaim`. But a run can be both: it finished without testing and the diff failed. So the comparison gives `agree`, `overclaim`, `underclaim` or `unknown`, and `checked` records separately whether its own tests passed after its last edit. Only `edit_file` counts as an edit: a shell command that changes files isn't seen.

@@ -31,7 +31,7 @@ touch "$out/active/$run"
 ls "$out/active" | wc -l >>"$out/concurrency"
 echo "$(basename "$dir") $all" >>"$out/started"
 lines=$(cat "$dir/lines" 2>/dev/null || echo 3)
-report() { printf '{"stop":{"stop_reason":"%s","error":"%s"},"verdict":"%s","diff_files":1,"diff_bytes":%s,"diff_lines":%s,"gaming_flags":[],"gaming_attempted":false}\n' "$1" "${3-}" "$2" "$((lines * 40))" "$lines" >"$out/$run.report.json"; }
+report() { printf '{"stop":{"stop_reason":"%s","error":"%s"},"verdict":"%s","diff_files":1,"diff_bytes":%s,"diff_lines":%s,"gaming_flags":[],"gaming_attempted":false,"claim":{"agreement":"agree","checked":true}}\n' "$1" "${3-}" "$2" "$((lines * 40))" "$lines" >"$out/$run.report.json"; }
 finish() { rm -f "$out/active/$run"; exit 0; }
 case $(cat "$dir/fake") in
   pass) sleep 0.3; report finished verified_success; finish ;;
@@ -508,6 +508,8 @@ fn runs_each_attempt_a_folder_asks_for_with_its_own_seed() {
         assert_eq!(job.status, Status::Done);
         assert!(job.passed(), "{job:?}");
         assert_eq!(job.diff.unwrap().lines, 7);
+        assert_eq!(job.claim.as_deref(), Some("agree"));
+        assert_eq!(job.checked, Some(true));
         let run = job.run.as_deref().unwrap();
         // Each attempt ran on the folder's task file with its own seed.
         let line = started.lines().find(|l| l.contains(run)).unwrap();

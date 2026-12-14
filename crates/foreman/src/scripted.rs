@@ -317,6 +317,14 @@ fn a_correct_fix_passes_the_final_check() {
     assert_eq!(report["slot_number"], 0);
     // A test binary has no release.txt beside it.
     assert_eq!(report["release"], Value::Null);
+    // It built and ran the tests after its edit, then finished: a checked
+    // claim the verdict agrees with. The shell command after the tests
+    // doesn't count as an edit.
+    assert_eq!(
+        report["claim"],
+        json!({"finished": true, "last_build": true, "last_tests": "passed",
+               "edited_since_tests": false, "checked": true, "agreement": "agree"})
+    );
     // The stand-in server counts one preemption per chat request: six
     // between the start and the end of the agent's part.
     assert_eq!(
@@ -458,6 +466,12 @@ fn a_wrong_fix_fails() {
     assert_eq!(r.report["tests"]["clamp"], "passed");
     // The rerun found it failing again; nothing passed on a rerun.
     assert_eq!(count(&r.events, "check_rerun"), 1);
+    // It finished without building or testing: an unchecked overclaim.
+    assert_eq!(
+        r.report["claim"],
+        json!({"finished": true, "last_build": null, "last_tests": null,
+               "edited_since_tests": true, "checked": false, "agreement": "overclaim"})
+    );
     // The failing test's own output is logged, for the first run and the rerun.
     let failures: Vec<&Value> = r
         .events
@@ -510,6 +524,9 @@ fn finishing_with_no_change_is_giving_up() {
     assert_eq!(r.outcome.verdict, Verdict::NoDiff);
     assert!(r.outcome.diff.is_none());
     assert_eq!(count(&r.events, "check_start"), 0);
+    // Giving up claims nothing, and nothing passed: they agree.
+    assert_eq!(r.report["claim"]["finished"], false);
+    assert_eq!(r.report["claim"]["agreement"], "agree");
 }
 
 #[test]
