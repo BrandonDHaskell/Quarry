@@ -46,32 +46,32 @@ Stage 2 and 3 limits apply to each agent, with these changes:
 
 **1. Separate the agents**
 - [x] Give each slot its own user, source copies and writable space.
-- [ ] Check at startup that no two slots share a user or folder.
+- [x] Check at startup that no two slots share a user or folder.
 - [x] Give each run a unique ID for its container, log and results.
-- [ ] Run each agent in its own harness process, so one crash doesn't stop the rest.
+- [x] Run each agent in its own harness process, so one crash doesn't stop the rest.
 
 **2. Queue**
-- [ ] Run the tasks in the intake folder in a predictable order, with a setting for how many run at once.
-- [ ] Save the queue's state, so a restart doesn't repeat finished tasks or lose unfinished ones. An interrupted task starts over.
-- [ ] Start another agent only when there's enough free memory.
-- [ ] If the model server stops working, stop the queue instead of failing every task.
-- [ ] If two tasks in a row end in `harness_error`, stop the queue.
-- [ ] Give the maintainer commands to see progress, stop one agent or stop everything. Stopping leaves no containers behind.
-- [ ] Stopping one agent first asks it to stop and report where it got to, then ends it if it hasn't finished within a grace period.
+- [x] Run the tasks in the intake folder in a predictable order, with a setting for how many run at once.
+- [x] Save the queue's state, so a restart doesn't repeat finished tasks or lose unfinished ones. An interrupted task starts over.
+- [x] Start another agent only when there's enough free memory.
+- [x] If the model server stops working, stop the queue instead of failing every task.
+- [x] If two tasks in a row end in `harness_error`, stop the queue.
+- [x] Give the maintainer commands to see progress, stop one agent or stop everything. Stopping leaves no containers behind.
+- [x] Stopping one agent first asks it to stop and report where it got to, then ends it if it hasn't finished within a grace period.
 
 **3. Share Qwen**
-- [ ] Add a parallel mode to the model server: four requests at once, 256K context, and the same memory chat mode uses now. That holds about four full conversations.
-- [ ] Make sure waiting for other agents isn't mistaken for a silent server.
-- [ ] Record how long each request waited.
-- [ ] Hold a lock while agents run. Stage 6's trial command must take it, so a benchmark trial can't start beside them.
+- [x] Add a parallel mode to the model server: four requests at once, 256K context, and the same memory chat mode uses now. That holds about four full conversations.
+- [x] Make sure waiting for other agents isn't mistaken for a silent server.
+- [x] Record how long each request waited.
+- [x] Hold a lock while agents run. Stage 6's trial command must take it, so a benchmark trial can't start beside them.
 
 **4. Several attempts at one task**
-- [ ] Give each attempt a different random seed, and no access to the others' work.
-- [ ] List the attempts that passed the final check without cheating flags, smallest diff first. The maintainer chooses.
+- [x] Give each attempt a different random seed, and no access to the others' work.
+- [x] List the attempts that passed the final check without cheating flags, smallest diff first. The maintainer chooses.
 
 **5. Merging**
-- [ ] After the maintainer accepts a diff, recheck each waiting one in the sandbox against the updated source.
-- [ ] If a diff no longer applies or passes, report it so the task can be run again. Don't fix it automatically.
+- [x] After the maintainer accepts a diff, recheck each waiting one in the sandbox against the updated source.
+- [x] If a diff no longer applies or passes, report it so the task can be run again. Don't fix it automatically.
 
 **6. Tests**
 - [ ] Use scripted replies to test isolation, crashes, limits, stopping, restarting and the queue before using Qwen.
@@ -80,10 +80,10 @@ Stage 2 and 3 limits apply to each agent, with these changes:
 
 Claude prepares commands, with a check and an undo for each. The maintainer reviews and runs them.
 
-- [ ] Add writable space for four slots. Stage 2 makes enough for one.
-- [ ] Create each slot's source copy.
-- [ ] Install the new version of the service and the model server's parallel mode.
-- [ ] Rerun the runbook's checklist, since the accounts and service have changed.
+- [x] Add writable space for four slots. Stage 2 makes enough for one.
+- [x] Create each slot's source copy.
+- [x] Install the new version of the service and the model server's parallel mode.
+- [x] Rerun the runbook's checklist, since the accounts and service have changed.
 
 ## Test plan
 
@@ -147,7 +147,7 @@ Qwen doesn't have to fix every bug here. This stage tests whether agents can run
   - **Status:** `/home/quarry-export/queue/status.json` and `status.txt`, rewritten after every change. Each run's progress lines go to a file beside its log, not the journal, so agents running together don't interleave.
   - Tests use a stand-in harness script and cover order and the limit on agents at once, restarting, a crash, two errors in a row, the model server going down before and during a run, a replay with no server, waiting for memory, stopping one agent, an agent that ignores a stop, an old stop file, and one queue at a time.
 
-- **Queue checks still to run as `quarry` (December 13, 2026):** the replays of `stage4-part2-1` passed for two and four agents at once, for a single-task service refusing to start beside the queue without touching its containers, and for a restart starting interrupted tasks over. Two checks haven't run yet: asking one agent to stop (the request was never written, so the stop test ran to its end as `gave_up`), and finding no containers after `systemctl stop`. The queue's items stay unticked, and no run that uses Qwen goes through the queue, until both pass.
+- **Queue checks still to run as `quarry` (December 13, 2026):** the replays of `stage4-part2-1` passed for two and four agents at once, for a single-task service refusing to start beside the queue without touching its containers, and for a restart starting interrupted tasks over. Two checks hadn't run: asking one agent to stop, and finding no containers after `systemctl stop`. Both passed later the same day (below).
 - **Several attempts, December 13, 2026:** a task folder's `attempts` file (1 to 8; `stage-task.sh --attempts N`) makes one job per attempt, named `FOLDER.1`, `FOLDER.2` and so on. A dot can't appear in a folder name, so these names can't clash with a folder's.
   - **Seeds:** the queue chooses each attempt's seed when it first starts and passes it with `--seed`. The seed differs from those of the folder's other attempts, and a restarted attempt keeps it. It's in the queue's state and `status.json`, and the run's log records it, as before.
   - **No access to each other's work:** each attempt runs in its own slot as that slot's user, so running attempts can't see each other. A slot's writable layers are cleared before every run, so a later attempt in the same slot starts clean.
@@ -161,5 +161,12 @@ Qwen doesn't have to fix every bug here. This stage tests whether agents can run
 - **Sharing the model, December 13, 2026 (Part 3, code):**
   - **Parallel mode:** `quarry-vllm@bf16-parallel` and `fp8-parallel` (`serve-qwen.sh start --parallel`) run vLLM with `--max-num-seqs 4` and `--max-model-len 262144` in the memory chat mode uses. `model-server.sh install` must be rerun so the sudoers rule allows starting and stopping them.
   - **Two timeouts:** while a request waits its turn behind other agents' requests, or while the server reads its prompt, vLLM sends nothing after the response headers. A request may now wait 15 minutes for its first data; once the reply has started, 2 minutes of silence still ends it. Both are capped by the run's time limit. The HTTP library the harness used fixes its read timeout when a request starts, so the streamed chat request now goes through a small HTTP/1.1 client of the harness's own (`harness/src/http.rs`): plain `http://` only, no proxy, with limits on header lines, header count, chunk-size lines and the whole reply. Listing models still uses the library. The maintainer chose this over one long timeout for the whole reply, knowing that vLLM can also pause a reply partway through when cache space runs short, which the 2-minute timeout would end.
-  - **Waits in the log:** each `response` event records `timing`: seconds to the first data (the wait behind other requests plus reading the prompt), the longest gap between pieces of the reply, and the total. The first data is the first `data:` line; that vLLM sends nothing before the first token, rather than an empty first piece at once, is expected from its streaming code but not yet checked against the real server. The first parallel run will show it.
-
+  - **Waits in the log:** each `response` event records `timing`: seconds to the first data (the wait behind other requests plus reading the prompt), the longest gap between pieces of the reply, and the total. The first data is the first `data:` line; that vLLM sends nothing before the first token, rather than an empty first piece at once, was confirmed by the host check below.
+- **Host checks, December 13, 2026 (tag `stage4-pending-1`, `main` at `bf9aecd`):** scripted replays and diffs people wrote, run through the services as `quarry`, plus read-only questions to the model under the maintainer's account. No Qwen code ran.
+  - **Setup:** `/scratch` had been reformatted by mistake that day and was rebuilt with `quota-slots.sh apply` (four 64 GB slots and the 1 GB test slot). The runbook checklist then passed, 0 failed, including the full-disk check on the new test slot (`verify-20261214T055655Z.txt`). The model server's only skip was that it wasn't running.
+  - **Stopping one agent:** with a stop test and a known fix running together, `queue-stop.sh` asked the stop test's run to stop. It ended `stopped`, `no_diff`, when its `sleep 100` ended, and the other run ended `verified_success`. A reused task name ran nothing at first: the queue skips names it has run, as designed, so the check was staged again under new names.
+  - **Stopping everything:** with two stop tests running, `systemctl stop 'quarry-queue@*'` took a second; `after-run.sh` removed both containers and ended Podman's pause process, and `task-service.sh containers` then listed none. Restarted, the queue started both over under new run IDs.
+  - **Several attempts:** a known fix with `--attempts 3` and a wrong fix with `--attempts 2` ran as five jobs, two at a time, each with its own seed. Nothing was left in a staging folder. `harness queue results` listed the three passing attempts with their diffs and the two failures below them. The three diffs were the same size, so ordering by size was shown only by the unit test. The seeds come from the clock, so they look close; distinct seeds are what the sampler needs.
+  - **Rechecking:** `stage-recheck.sh --known` staged a correct and a stale diff of the fix for the real task. The correct one ended `verified_success` and the stale one `does_not_apply` (`patch failed: clients/cpp/src/main.cpp:59`), each with its own exported `"kind": "recheck"` report, and the run said to run the stale diff's task again.
+  - **Sharing the model:** after `model-server.sh install`, `quarry-vllm@bf16-parallel` reported a 262,144-token context. Five `harness agent` questions started together: four got their first data at 0.7 seconds; the fifth got it at 1.6 seconds, just after the first reply ended at 1.5, so its wait was counted before its first data and not as a gap. vLLM sends nothing while a request waits. All five made their three requests and ended normally. The waits were about a second, so the 15-minute and 2-minute timeouts are covered by the scripted-server tests only.
+  - **Ticked** with these checks: Parts 1 to 5 and the host setup. Items covered only by scripted tests, not by a host run: waiting for memory, the model server going down, two `harness_error` results in a row, and an agent ignoring a stop. Part 6 waits for the isolation and failure checks.
