@@ -56,6 +56,12 @@ pub struct Job {
     /// The folder the run's log, diff and report were exported to.
     #[serde(default)]
     pub exported: Option<String>,
+    /// How long the run's harness process ran, in whole seconds.
+    #[serde(default)]
+    pub seconds: Option<u64>,
+    /// The lowest `MemAvailable` the queue read while the run was going.
+    #[serde(default)]
+    pub lowest_mem_available_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +102,8 @@ impl Job {
             gaming_flags: None,
             gaming_attempted: None,
             exported: None,
+            seconds: None,
+            lowest_mem_available_bytes: None,
         }
     }
 
@@ -109,6 +117,8 @@ impl Job {
         self.gaming_flags = None;
         self.gaming_attempted = None;
         self.exported = None;
+        self.seconds = None;
+        self.lowest_mem_available_bytes = None;
     }
 
     /// Whether it passed the final check and the cheating scan raised no
@@ -176,6 +186,23 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     result.map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
+/// A run time for people: `45s`, `12m05s`, `2h03m`.
+pub fn duration(seconds: u64) -> String {
+    match seconds {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m{:02}s", s / 60, s % 60),
+        s => format!("{}h{:02}m", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// Bytes as gigabytes with one decimal, for people.
+pub fn gigabytes(bytes: u64) -> String {
+    // Display only: the precision lost converting to f64 doesn't show.
+    #[expect(clippy::cast_precision_loss, reason = "rounded for display")]
+    let gb = bytes as f64 / 1e9;
+    format!("{gb:.1} GB")
+}
+
 /// The status as a table for people.
 pub fn table(jobs: &[Job], halted: Option<&str>) -> String {
     let mut out = String::new();
@@ -183,8 +210,8 @@ pub fn table(jobs: &[Job], halted: Option<&str>) -> String {
         out.push_str(&format!("STOPPED STARTING TASKS: {why}\n\n"));
     }
     out.push_str(&format!(
-        "{:<28} {:<8} {:<4} {:<36} {:<18} {}\n",
-        "TASK", "STATUS", "SLOT", "RUN", "STOP", "VERDICT / NOTE"
+        "{:<28} {:<8} {:<4} {:<36} {:>7} {:<18} {}\n",
+        "TASK", "STATUS", "SLOT", "RUN", "TIME", "STOP", "VERDICT / NOTE"
     ));
     for j in jobs {
         let status = serde_json::to_value(j.status)
@@ -198,11 +225,12 @@ pub fn table(jobs: &[Job], halted: Option<&str>) -> String {
             (None, None) => String::new(),
         };
         out.push_str(&format!(
-            "{:<28} {:<8} {:<4} {:<36} {:<18} {}\n",
+            "{:<28} {:<8} {:<4} {:<36} {:>7} {:<18} {}\n",
             j.name,
             status,
             j.slot.map(|s| s.to_string()).unwrap_or_default(),
             j.run.as_deref().unwrap_or(""),
+            j.seconds.map(duration).unwrap_or_default(),
             j.stop_reason.as_deref().unwrap_or(""),
             crate::screen::clean(&last)
         ));

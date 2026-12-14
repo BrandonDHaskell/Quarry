@@ -120,6 +120,8 @@ struct Running {
     slot: Slot,
     stop_asked: Option<Instant>,
     killed: bool,
+    started: Instant,
+    lowest_mem: Option<u64>,
 }
 
 pub struct Queue<'a> {
@@ -131,6 +133,8 @@ pub struct Queue<'a> {
     halt: Option<Halt>,
     errors_in_a_row: u32,
     started_at: SystemTime,
+    /// The lowest `MemAvailable` read while any agent was running.
+    lowest_mem: Option<u64>,
     _lock: File,
 }
 
@@ -177,6 +181,7 @@ impl<'a> Queue<'a> {
             halt: None,
             errors_in_a_row: 0,
             started_at: SystemTime::now(),
+            lowest_mem: None,
             _lock: lock,
         };
         match queue.host.clean() {
@@ -222,10 +227,12 @@ impl<'a> Queue<'a> {
             let pending = self.jobs.iter().any(|j| j.status == Status::Pending);
             if self.running.is_empty() {
                 if let Some(halt) = self.halt.clone() {
+                    self.say_lowest_memory();
                     self.say(&format!("stopped: {}", halt.text()));
                     return Ok(Ended::Halted(halt));
                 }
                 if !pending {
+                    self.say_lowest_memory();
                     self.say("every task has run");
                     return Ok(Ended::Empty);
                 }
@@ -236,6 +243,28 @@ impl<'a> Queue<'a> {
 
     fn say(&mut self, text: &str) {
         let _ = writeln!(self.log, "queue: {text}"); // progress only
+    }
+
+    fn say_lowest_memory(&mut self) {
+        if let Some(bytes) = self.lowest_mem {
+            let text = format!(
+                "lowest free memory while agents ran: {}",
+                state::gigabytes(bytes)
+            );
+            self.say(&text);
+        }
+    }
+
+    /// Keeps the lowest free memory seen, for the queue and each run going.
+    fn note_memory(&mut self, available: u64) {
+        if self.running.is_empty() {
+            return;
+        }
+        let low = |was: Option<u64>| Some(was.map_or(available, |w| w.min(available)));
+        self.lowest_mem = low(self.lowest_mem);
+        for running in self.running.values_mut() {
+            running.lowest_mem = low(running.lowest_mem);
+        }
     }
 
     /// Adds task folders not seen before, in name order: one job per
@@ -367,10 +396,15 @@ impl<'a> Queue<'a> {
                 self.halt.get_or_insert(Halt::ModelDown);
             }
             let clean = stop_reason.is_none();
+            let memory = running
+                .lowest_mem
+                .map(|b| format!(" (lowest free memory {})", state::gigabytes(b)))
+                .unwrap_or_default();
             let line = format!(
-                "{name}: run {} in slot {} ended: {new_status:?} {}",
+                "{name}: run {} in slot {} ended after {}: {new_status:?} {}{memory}",
                 running.run,
                 running.slot.number,
+                state::duration(running.started.elapsed().as_secs()),
                 verdict.as_deref().unwrap_or("")
             );
             let task_id = self.job_mut(&name).task_id.clone();
@@ -397,6 +431,8 @@ impl<'a> Queue<'a> {
                 job.gaming_attempted = d.gaming_attempted;
             }
             job.ended = Some(now);
+            job.seconds = Some(running.started.elapsed().as_secs());
+            job.lowest_mem_available_bytes = running.lowest_mem;
             job.status = new_status;
             job.stop_reason = stop_reason;
             job.verdict = verdict;
@@ -663,6 +699,8 @@ impl<'a> Queue<'a> {
                 slot,
                 stop_asked: None,
                 killed: false,
+                started: Instant::now(),
+                lowest_mem: None,
             },
         );
         Ok(())
@@ -671,12 +709,16 @@ impl<'a> Queue<'a> {
     fn save(&mut self) -> Result<(), String> {
         state::save(&self.o.state_dir.join("state.json"), &self.jobs)?;
         let available = self.host.mem_available().ok();
+        if let Some(bytes) = available {
+            self.note_memory(bytes);
+        }
         let status = json!({
             "updated": crate::events::utc(SystemTime::now()),
             "agents_at_once": self.o.jobs,
             "running": self.running.len(),
             "halted": self.halt.as_ref().map(Halt::text),
             "mem_available_bytes": available,
+            "lowest_mem_available_bytes": self.lowest_mem,
             "tasks": self.jobs,
         });
         let mut text = serde_json::to_vec_pretty(&status).map_err(|e| e.to_string())?;

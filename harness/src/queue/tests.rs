@@ -51,13 +51,17 @@ struct Setup {
 
 struct FakeHost {
     available: u64,
+    /// Free memory falls by this much after each reading.
+    falling: u64,
     model: bool,
     cleans: usize,
 }
 
 impl Host for FakeHost {
     fn mem_available(&mut self) -> Result<u64, String> {
-        Ok(self.available)
+        let now = self.available;
+        self.available = self.available.saturating_sub(self.falling);
+        Ok(now)
     }
     fn run_memory(&mut self, _run: &str) -> u64 {
         1 << 30
@@ -74,6 +78,7 @@ impl Host for FakeHost {
 fn host() -> FakeHost {
     FakeHost {
         available: 100 << 30,
+        falling: 0,
         model: true,
         cleans: 0,
     }
@@ -601,4 +606,52 @@ fn the_prepare_steps_reach_the_journal_and_a_failed_one_is_named() {
         note.contains("failed while loading image polyfetch"),
         "{note}"
     );
+}
+
+#[test]
+fn run_times_and_the_lowest_free_memory_are_recorded() {
+    let s = setup(2);
+    s.task("a-task", "pass");
+    s.task("b-task", "pass");
+    let mut h = host();
+    h.falling = 1 << 20;
+    let (result, journal) = s.run(&mut h);
+    assert_eq!(result.unwrap(), Ended::Empty);
+    let status: Value = serde_json::from_str(
+        &fs::read_to_string(s.options.status_dir.join("status.json")).unwrap(),
+    )
+    .unwrap();
+    let lowest = status["lowest_mem_available_bytes"].as_u64().unwrap();
+    let mut per_run = Vec::new();
+    for name in ["a-task", "b-task"] {
+        let job = s.job(name);
+        // The stand-in harness takes 0.3 s.
+        assert_eq!(job.seconds, Some(0), "{job:?}");
+        let low = job.lowest_mem_available_bytes.unwrap();
+        assert!(low < 100 << 30, "{job:?}");
+        per_run.push(low);
+    }
+    // Memory only falls here, so the queue's lowest is the later run's.
+    assert_eq!(lowest, *per_run.iter().min().unwrap());
+    // The end of each run, and of the queue, says so in the journal.
+    assert!(
+        journal.contains("ended after 0s: Done verified_success (lowest free memory 10"),
+        "{journal}"
+    );
+    assert!(
+        journal.contains("queue: lowest free memory while agents ran: 10"),
+        "{journal}"
+    );
+    let table = fs::read_to_string(s.options.status_dir.join("status.txt")).unwrap();
+    assert!(table.lines().next().unwrap().contains(" TIME "), "{table}");
+    assert!(table.contains("     0s "), "{table}");
+    assert!(results::render(&s.jobs()).contains("  took 0s"));
+}
+
+#[test]
+fn durations_and_sizes_read_well() {
+    assert_eq!(state::duration(45), "45s");
+    assert_eq!(state::duration(725), "12m05s");
+    assert_eq!(state::duration(7380), "2h03m");
+    assert_eq!(state::gigabytes(40_200_000_000), "40.2 GB");
 }

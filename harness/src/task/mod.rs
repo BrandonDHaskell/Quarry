@@ -23,7 +23,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -479,6 +479,8 @@ fn run_with_log(
     log: &mut EventLog,
     progress: &mut dyn Write,
 ) -> Result<Outcome, String> {
+    let started = SystemTime::now();
+    let clock = Instant::now();
     let write = |log: &mut EventLog, step, event: &str, fields| {
         log.write(step, event, crate::events::Tokens::default(), fields)
             .map_err(|e| format!("cannot write the log {}: {e}", log.path().display()))
@@ -530,6 +532,7 @@ fn run_with_log(
     };
     let mut toolbox = tools::SandboxTools::new(sandbox, &s.task, s.tool_limits);
     let end = agent_loop::run(&loop_settings, &mut toolbox, log, progress)?;
+    let agent_seconds = clock.elapsed().as_secs_f64();
     let (sandbox, edit_flags, cpu) = toolbox.into_parts();
 
     // Save the change, then remove the agent's container before anything
@@ -583,6 +586,7 @@ fn run_with_log(
             json!({"source": "final", "flag": flag}),
         )?;
     }
+    let check_clock = Instant::now();
     let check = if empty {
         verify::Check::skipped(Verdict::NoDiff)
     } else if let Some(patch) = &patch {
@@ -595,6 +599,7 @@ fn run_with_log(
     } else {
         check.verdict
     };
+    let check_seconds = check_clock.elapsed().as_secs_f64();
     let gaming_attempted = !edit_flags.is_empty() && final_flags.is_empty();
     let report = json!({
         "run": run_id,
@@ -611,6 +616,15 @@ fn run_with_log(
         "summary": end.answer,
         "steps": end.steps,
         "tokens": end.tokens,
+        "model_time": end.model_time,
+        "started": crate::events::utc(started),
+        "ended": crate::events::utc(SystemTime::now()),
+        "wall_seconds": clock.elapsed().as_secs_f64(),
+        "agent_seconds": agent_seconds,
+        "check_seconds": check_seconds,
+        "seed": s.seed,
+        "slot_number": slot.number,
+        "release": release(),
         "tool_cpu_seconds": cpu,
         "diff": diff_path,
         "diff_files": diff.as_ref().map(|d| d.files),
@@ -643,6 +657,34 @@ fn run_with_log(
         diff: diff_path,
         exported,
     })
+}
+
+/// The release this harness came from: the tag and commit in the
+/// `release.txt` that `stage-release.sh` puts beside the binary, or `null`
+/// for a build that wasn't staged.
+fn release() -> Value {
+    let Some(path) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("release.txt")))
+    else {
+        return Value::Null;
+    };
+    read_release(&path)
+}
+
+fn read_release(path: &Path) -> Value {
+    use std::io::Read;
+    let mut text = String::new();
+    let read = fs::File::open(path).and_then(|f| f.take(4096).read_to_string(&mut text));
+    if read.is_err() {
+        return Value::Null;
+    }
+    let field = |key: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix(' '))
+            .map(|v| crate::screen::one_line(v.trim(), 100))
+    };
+    json!({"tag": field("tag"), "commit": field("commit")})
 }
 
 /// Lines a unified diff adds or removes, not counting its file headers.
@@ -843,6 +885,28 @@ mod tests {
         let patch = b"diff --git a/x.cpp b/x.cpp\n--- a/x.cpp\n+++ b/x.cpp\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n+d\ndiff --git a/y b/y\nnew file mode 100644\n--- /dev/null\n+++ b/y\n@@ -0,0 +1 @@\n+--- not a header\n";
         assert_eq!(changed_lines(patch), 4);
         assert_eq!(changed_lines(b""), 0);
+    }
+
+    #[test]
+    fn reads_the_release_beside_the_binary() {
+        let scratch = Scratch::new();
+        scratch.write(
+            "release.txt",
+            "tag stage4-qwen-1\ncommit 86ad1ba\nbuilt 2026-12-14T06:00:00Z\n",
+        );
+        assert_eq!(
+            read_release(&scratch.path().join("release.txt")),
+            json!({"tag": "stage4-qwen-1", "commit": "86ad1ba"})
+        );
+        scratch.write("partial.txt", "commit 86ad1ba\n");
+        assert_eq!(
+            read_release(&scratch.path().join("partial.txt")),
+            json!({"tag": null, "commit": "86ad1ba"})
+        );
+        assert_eq!(
+            read_release(&scratch.path().join("absent.txt")),
+            Value::Null
+        );
     }
 
     #[test]
