@@ -2,6 +2,8 @@
 
 Between Stage 4 and assay. Approved by the maintainer on December 14, 2026.
 
+**Status:** Done. Merged by PR #25. Release `stage4-parts-1` passed `quarry-verify` with 0 failures, and the queue replays gave their expected verdicts on December 14, 2026.
+
 ## Goal
 
 Divide Quarry into named parts a person can read one at a time, and let the compiler keep each part to its own job. Nothing changes in behaviour: log and report fields, file formats, state folders and command verbs stay the same.
