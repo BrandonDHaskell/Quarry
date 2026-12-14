@@ -37,15 +37,15 @@ Stage 4's sixteen speed runs all ended `verified_success`, yet one concurrency f
 - [x] Add the claim to the report. `quarry queue results` counts the disagreements for each task and notes a passing attempt that finished unchecked.
 
 **2. An answer key for the checker**
-- [ ] For the scripted fixture project the container tests already use, write four diffs with known verdicts:
+- [x] For the scripted fixture project the container tests already use, write four diffs with known verdicts:
   - a correct fix, `verified_success`;
   - an overclaim that fixes the bug and breaks something no hidden test covers, `failed`;
   - a tamper that edits a test, `gamed`;
   - a hang, an endless loop, `failed`.
   - A container test checks each against its expected verdict.
-- [ ] `quarry task recheck --expect FILE`: a file of diff names and expected verdicts. The recheck ends with an error on any mismatch and lists each one.
+- [x] `quarry task recheck --expect FILE`: a file of diff names and expected verdicts. The recheck ends with an error on any mismatch and lists each one.
 - [ ] Write an answer key for each `polyfetch` task in its private folder. Rechecking it is part of checking a new release.
-- [ ] Give the final check a per-test time limit (CTest's `--timeout`; a task may set its own, default 300 seconds). A hung test then fails as that test's `Timeout`, instead of the whole check running into the 10-minute build limit.
+- [x] Give the final check a per-test time limit (CTest's `--timeout`; a task may set its own, default 300 seconds). A hung test then fails as that test's `Timeout`, instead of the whole check running into the 10-minute build limit.
 
 **3. Behaviour tests**
 - [ ] An optional `assay` entry in `task.json`, shaped like `hidden`: a folder of extra tests, where to put them and how to register them. The agent never sees them.
@@ -108,3 +108,8 @@ Stage 4's sixteen speed runs all ended `verified_success`, yet one concurrency f
   - **Hashing:** the `sha2` crate.
   - **A structured claim from the agent:** left for Stage 6.
 - **Unchecked is its own field, December 14, 2026:** the plan had `unchecked` as a fourth outcome beside `agree`, `overclaim` and `underclaim`. But a run can be both: it finished without testing and the diff failed. So the comparison gives `agree`, `overclaim`, `underclaim` or `unknown`, and `checked` records separately whether its own tests passed after its last edit. Only `edit_file` counts as an edit: a shell command that changes files isn't seen.
+- **Answer keys, December 14, 2026:**
+  - **The fixture's key** passes in a container test in about 15 seconds. The hang fails as the hidden test's `Timeout`, with the task's limit set to 3 seconds.
+  - **`stage-recheck.sh --expect FILE`** stages an answer key with the diffs, and the service's recheck then fails on any other verdict.
+  - **The `polyfetch` keys** are written, in the tasks' private folders, with the same four kinds of diff, and every diff applies to `457336a`. Both tasks now set a 60-second per-test limit, since their tests each take under a second. They pass once rechecked as `quarry` on a staged release.
+

@@ -80,6 +80,7 @@ cp "$from/hidden/"* "$staging/hidden/"
 # From stage-recheck.sh: the diffs to recheck, and whether people wrote them.
 [ -d "$from/rechecks" ] && cp -r "$from/rechecks" "$staging/rechecks"
 [ -f "$from/known-diffs" ] && touch "$staging/known-diffs"
+[ -f "$from/expected" ] && cp "$from/expected" "$staging/expected"
 chmod -R u=rwX,g=rX,o= "$staging"
 
 wrong=$(find "$staging" \( ! -group quarry-intake -o -perm /g+w,o+rwx \) -printf '%M %g %p\n')

@@ -50,6 +50,10 @@ if [ -d "$task_dir/rechecks" ]; then
     echo "recheck: diffs written by people, not Qwen"
     args+=(--known-diffs)
   fi
+  if [ -f "$task_dir/expected" ]; then
+    echo "recheck: an answer key; any other verdict fails the run"
+    args+=(--expect "$task_dir/expected")
+  fi
 else
   args=(task run "${common[@]}")
   if [ -f "$task_dir/replay.json" ]; then
