@@ -1,0 +1,26 @@
+# Quarry: one crate per part. docs/components.md says what each part does
+# and which parts it may use.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+rustyline = { version = "19.0.0", default-features = false, features = ["custom-bindings"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+ureq = { version = "3.6.0", default-features = false, features = ["json"] }
+
+ledger = { path = "crates/ledger" }
+pit = { path = "crates/pit" }
+model = { path = "crates/model" }
+task = { path = "crates/task" }
+assay = { path = "crates/assay" }
+mason = { path = "crates/mason" }
+foreman = { path = "crates/foreman" }
+testkit = { path = "crates/testkit" }

@@ -1,0 +1,15 @@
+[package]
+name = "task"
+description = "The task definition: task.json, source, hidden test, limits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+model.workspace = true
+
+[dev-dependencies]
+testkit.workspace = true

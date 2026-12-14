@@ -1,0 +1,17 @@
+[package]
+name = "model"
+description = "Talking to the model server: client, replays, chat, conversation limits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustyline.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+ledger.workspace = true
+
+[dev-dependencies]
+testkit.workspace = true

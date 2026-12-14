@@ -1,0 +1,15 @@
+[package]
+name = "pit"
+description = "The locked-down container: limits, slots, snapshots, commands, isolation checks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+ledger.workspace = true
+
+[dev-dependencies]
+testkit.workspace = true

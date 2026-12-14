@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts and stops the model server, Qwen4-35B-A3B under vLLM. It runs as the
-# system service quarry-vllm@MODE, installed by scripts/host/model-server.sh:
+# system service quarry-vllm@MODE, installed by scripts/bedrock/model-server.sh:
 # a container with no network, reached on 127.0.0.1:8000 only. Starting and
 # stopping use sudo, which model-server.sh allows without a password; logs
 # need sudo; status doesn't.
