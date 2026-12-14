@@ -2,7 +2,8 @@
 # Runs the model server in the foreground for quarry-vllm@MODE.service.
 # Installed as /usr/local/libexec/quarry-vllm-run by model-server.sh.
 #
-#   quarry-vllm-run MODE           MODE: bf16, fp8, bf16-trial or fp8-trial
+#   quarry-vllm-run MODE           MODE: bf16, fp8, bf16-trial, fp8-trial,
+#                                  bf16-parallel or fp8-parallel
 #   quarry-vllm-run --print MODE   print the docker command instead
 #
 # The container has no network. vLLM listens on a socket file in
@@ -12,7 +13,7 @@ set -euo pipefail
 
 print=false
 if [ "${1:-}" = --print ]; then print=true; shift; fi
-mode=${1:?usage: quarry-vllm-run [--print] bf16|fp8|bf16-trial|fp8-trial}
+mode=${1:?usage: quarry-vllm-run [--print] bf16|fp8|bf16-trial|fp8-trial|bf16-parallel|fp8-parallel}
 
 name=quarry-vllm
 # vllm/vllm-openai:qwen4, pinned: Qwen4 needs vLLM >= 0.36, which is unreleased.
@@ -23,13 +24,18 @@ cpus=${QUARRY_VLLM_CPUS:-0-3,16-19}
 socket_dir=/run/quarry-vllm
 
 case $mode in
-  bf16 | bf16-trial) dir=Qwen4-35B-A3B-BF16 precision=bf16 ;;
-  fp8 | fp8-trial) dir=Qwen4-35B-A3B-FP8 precision=fp8 ;;
+  bf16 | bf16-trial | bf16-parallel) dir=Qwen4-35B-A3B-BF16 precision=bf16 ;;
+  fp8 | fp8-trial | fp8-parallel) dir=Qwen4-35B-A3B-FP8 precision=fp8 ;;
   *) echo "unknown mode: $mode" >&2; exit 2 ;;
 esac
+# One request at a time, except in parallel mode.
+seqs=1
 case $mode in
   # Trials: 256K tokens, with a 6 GiB KV cache (256K needs about 5.3 GiB).
   *-trial) context=(--max-model-len 262144 --kv-cache-memory-bytes 6G) ;;
+  # Stage 4's agents: four requests at once, 256K each, in the same memory
+  # chat mode uses, whose cache holds about four full 256K conversations.
+  *-parallel) context=(--max-model-len 262144) seqs=4 ;;
   # Chat: all the context that fits, up to the model's 1M tokens.
   *) context=(--max-model-len auto) ;;
 esac
@@ -50,7 +56,7 @@ command=(docker run --rm --name "$name"
   --uds /run/vllm/vllm.sock
   --served-model-name "qwen4-$precision"
   --trust-remote-code
-  "${context[@]}" --max-num-seqs 1
+  "${context[@]}" --max-num-seqs "$seqs"
   --enable-prefix-caching
   --disable-flashinfer-autotune
   --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4)

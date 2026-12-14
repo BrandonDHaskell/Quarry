@@ -574,11 +574,8 @@ impl<'a> Queue<'a> {
         let stderr = progress
             .try_clone()
             .map_err(|e| format!("cannot open the progress file: {e}"))?;
-        let child = command
-            .stdin(Stdio::null())
-            .stdout(progress)
-            .stderr(stderr)
-            .spawn()
+        command.stdin(Stdio::null()).stdout(progress).stderr(stderr);
+        let child = spawn(&mut command)
             .map_err(|e| format!("cannot start {}: {e}", self.o.harness.display()))?;
         self.say(&format!("{name}: started run {run} in slot {number}"));
         let job = self.job_mut(name);
@@ -620,6 +617,23 @@ impl<'a> Queue<'a> {
             &self.o.status_dir.join("status.txt"),
             state::table(&self.jobs, self.halt.as_ref().map(Halt::text)).as_bytes(),
         )
+    }
+}
+
+/// Starts `command`, retrying briefly while its program is "busy": a
+/// process forked elsewhere in this process at the moment the program file
+/// was written can hold it open for writing until that process execs. The
+/// tests write their stand-in harness just before running it.
+fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    let mut tries = 0;
+    loop {
+        match command.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
     }
 }
 

@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::http;
+
 /// Largest streamed reply read; far above any real reply, it only stops a
 /// broken server from filling memory.
 const MAX_STREAM_BYTES: u64 = 64 * 1024 * 1024;
@@ -18,8 +20,8 @@ const MAX_ERROR_BODY_BYTES: u64 = 64 * 1024;
 #[derive(Debug)]
 pub enum Error {
     /// Failed before any reply data arrived, so the request can be retried.
-    Connect(ureq::Error),
-    Transport(ureq::Error),
+    Connect(String),
+    Transport(String),
     Read(io::Error),
     Status {
         code: u16,
@@ -71,9 +73,9 @@ impl From<ureq::Error> for Error {
             _ => false,
         };
         if before_reply {
-            Self::Connect(e)
+            Self::Connect(e.to_string())
         } else {
-            Self::Transport(e)
+            Self::Transport(e.to_string())
         }
     }
 }
@@ -165,6 +167,18 @@ pub struct Reply {
     pub tool_calls: Vec<ToolCall>,
     pub finish_reason: Option<String>,
     pub usage: Option<Usage>,
+    pub timing: Timing,
+}
+
+/// How long a streamed reply took, from sending the request. The wait for
+/// the first data includes time queued behind other requests and reading
+/// the prompt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct Timing {
+    pub first_data_seconds: f64,
+    /// The longest silence between two pieces of the reply.
+    pub longest_gap_seconds: f64,
+    pub total_seconds: f64,
 }
 
 pub struct Request<'a> {
@@ -269,12 +283,16 @@ struct PartialCall {
 pub struct Client {
     agent: ureq::Agent,
     base_url: String,
+    first_data_timeout: Duration,
+    idle_timeout: Duration,
 }
 
 impl Client {
-    /// `idle_timeout` ends a request when the server sends nothing for that
-    /// long, including while it reads a long prompt.
-    pub fn new(base_url: &str, idle_timeout: Duration) -> Self {
+    /// A chat request may wait `first_data_timeout` for its first data,
+    /// while queued behind other requests or while the server reads a long
+    /// prompt; after that, `idle_timeout` of silence ends it. Listing models
+    /// uses `idle_timeout`.
+    pub fn new(base_url: &str, first_data_timeout: Duration, idle_timeout: Duration) -> Self {
         // Error bodies carry vLLM's explanation, so read them instead of
         // letting ureq turn the status into an opaque error. No proxy: the
         // model is always reached directly, never through the egress proxy.
@@ -288,6 +306,8 @@ impl Client {
         Self {
             agent,
             base_url: base_url.trim_end_matches('/').to_owned(),
+            first_data_timeout,
+            idle_timeout,
         }
     }
 
@@ -330,36 +350,65 @@ impl Client {
 
     /// Streams one reply, passing each piece of text to `on_piece` as it arrives.
     pub fn chat(&self, request: &Request, on_piece: impl FnMut(Piece)) -> Result<Reply, Error> {
-        let mut builder = self
-            .agent
-            .post(format!("{}/chat/completions", self.base_url));
-        if let Some(deadline) = request.deadline {
-            let left = deadline.saturating_duration_since(Instant::now());
-            builder = builder.config().timeout_global(Some(left)).build();
+        let started = Instant::now();
+        let body =
+            serde_json::to_vec(&request.body()).map_err(|e| Error::Malformed(e.to_string()))?;
+        let timeouts = http::Timeouts {
+            first_data: self.first_data_timeout,
+            idle: self.idle_timeout,
+            deadline: request.deadline,
+        };
+        let url = format!("{}/chat/completions", self.base_url);
+        let response = http::post_json(&url, &body, timeouts).map_err(|f| match f {
+            http::Failure::BeforeReply(e) => Error::Connect(e.to_string()),
+            http::Failure::Transport(e) => Error::Transport(e.to_string()),
+            http::Failure::Malformed(e) => Error::Malformed(e),
+        })?;
+        if !(200..300).contains(&response.status) {
+            let mut text = Vec::new();
+            response
+                .body
+                .take(MAX_ERROR_BODY_BYTES)
+                .read_to_end(&mut text)
+                .map_err(Error::Read)?;
+            return Err(Error::Status {
+                code: response.status,
+                body: String::from_utf8_lossy(&text).into_owned(),
+            });
         }
-        let mut response = builder.send_json(request.body())?;
-        if !response.status().is_success() {
-            let code = response.status().as_u16();
-            let body = response
-                .body_mut()
-                .with_config()
-                .limit(MAX_ERROR_BODY_BYTES)
-                .lossy_utf8(true)
-                .read_to_string()
-                .map_err(Error::Transport)?;
-            return Err(Error::Status { code, body });
-        }
-        let reader = response
-            .into_body()
-            .into_with_config()
-            .limit(MAX_STREAM_BYTES)
-            .reader();
-        read_stream(BufReader::new(reader), on_piece)
+        let got_data = response.got_data;
+        let mut first: Option<Instant> = None;
+        let mut last = started;
+        let mut longest = Duration::ZERO;
+        let on_data = || {
+            let now = Instant::now();
+            if first.is_none() {
+                first = Some(now);
+                // From here on, silence means the server stopped answering.
+                got_data.set(true);
+            } else {
+                longest = longest.max(now - last);
+            }
+            last = now;
+        };
+        let reader = BufReader::new(response.body.take(MAX_STREAM_BYTES));
+        let mut reply = read_stream(reader, on_piece, on_data)?;
+        reply.timing = Timing {
+            first_data_seconds: first.map_or(0.0, |f| (f - started).as_secs_f64()),
+            longest_gap_seconds: longest.as_secs_f64(),
+            total_seconds: started.elapsed().as_secs_f64(),
+        };
+        Ok(reply)
     }
 }
 
 /// Reads a server-sent event stream up to its `[DONE]` marker.
-fn read_stream(mut reader: impl BufRead, mut on_piece: impl FnMut(Piece)) -> Result<Reply, Error> {
+/// `on_data` is called for every `data:` line, when it arrives.
+fn read_stream(
+    mut reader: impl BufRead,
+    mut on_piece: impl FnMut(Piece),
+    mut on_data: impl FnMut(),
+) -> Result<Reply, Error> {
     let mut reply = Reply::default();
     let mut calls: BTreeMap<usize, PartialCall> = BTreeMap::new();
     let mut line = Vec::new();
@@ -380,6 +429,7 @@ fn read_stream(mut reader: impl BufRead, mut on_piece: impl FnMut(Piece)) -> Res
         let Some(data) = text.strip_prefix("data:").map(str::trim) else {
             continue;
         };
+        on_data();
         if data == "[DONE]" {
             reply.tool_calls = finish_calls(calls);
             return Ok(reply);
@@ -445,9 +495,158 @@ fn finish_calls(calls: BTreeMap<usize, PartialCall>) -> Vec<ToolCall> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{FakeServer, Scripted, content, end};
+
+    fn ask(
+        server: &FakeServer,
+        first: Duration,
+        idle: Duration,
+    ) -> (Result<Reply, Error>, Duration) {
+        let client = Client::new(&server.url, first, idle);
+        let started = Instant::now();
+        let result = client.chat(
+            &Request {
+                model: "fake",
+                messages: &[Message::new(Role::User, "hi")],
+                effort: "low",
+                tools: None,
+                sampling: None,
+                deadline: Some(Instant::now() + Duration::from_secs(20)),
+            },
+            |_| {},
+        );
+        (result, started.elapsed())
+    }
+
+    fn reply_chunks() -> Vec<Value> {
+        let mut chunks = vec![content("a"), content("b")];
+        chunks.extend(end("stop", 5, 2));
+        chunks
+    }
+
+    #[test]
+    fn waits_longer_for_the_first_data_than_for_a_pause() {
+        let server = FakeServer::start(
+            vec![Scripted::Slow {
+                before: Duration::from_millis(600),
+                gap: Duration::from_millis(50),
+                chunks: reply_chunks(),
+            }],
+            1000,
+        );
+        let (result, _) = ask(&server, Duration::from_secs(5), Duration::from_millis(300));
+        let reply = result.unwrap();
+        assert_eq!(reply.content, "ab");
+        assert_eq!(reply.usage.unwrap().completion_tokens, 2);
+        assert!(reply.timing.first_data_seconds >= 0.6, "{:?}", reply.timing);
+        assert!(
+            reply.timing.longest_gap_seconds >= 0.05,
+            "{:?}",
+            reply.timing
+        );
+        assert!(reply.timing.longest_gap_seconds < 0.6, "{:?}", reply.timing);
+        assert!(reply.timing.total_seconds >= reply.timing.first_data_seconds);
+    }
+
+    #[test]
+    fn a_pause_after_the_reply_started_ends_it_after_the_idle_timeout() {
+        let server = FakeServer::start(vec![Scripted::Stall(vec![content("a")])], 1000);
+        let (result, took) = ask(&server, Duration::from_secs(10), Duration::from_millis(300));
+        let e = result.unwrap_err();
+        assert!(e.to_string().contains("after the reply started"), "{e}");
+        assert!(!e.is_retryable());
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+
+    #[test]
+    fn no_data_before_the_first_data_timeout_ends_the_request() {
+        // Headers but no data, as while queued behind other requests.
+        let server = FakeServer::start(vec![Scripted::Stall(Vec::new())], 1000);
+        let (result, took) = ask(&server, Duration::from_millis(400), Duration::from_secs(10));
+        let e = result.unwrap_err();
+        assert!(e.to_string().contains("before the reply started"), "{e}");
+        assert!(
+            took >= Duration::from_millis(400) && took < Duration::from_secs(5),
+            "{took:?}"
+        );
+
+        // No answer at all: the same timeout.
+        let server = FakeServer::start(vec![Scripted::Silent], 1000);
+        let (result, took) = ask(&server, Duration::from_millis(400), Duration::from_secs(10));
+        assert!(result.is_err());
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+
+    #[test]
+    fn the_deadline_caps_the_first_data_timeout() {
+        let server = FakeServer::start(vec![Scripted::Stall(Vec::new())], 1000);
+        let client = Client::new(
+            &server.url,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
+        let started = Instant::now();
+        let result = client.chat(
+            &Request {
+                model: "fake",
+                messages: &[Message::new(Role::User, "hi")],
+                effort: "low",
+                tools: None,
+                sampling: None,
+                deadline: Some(Instant::now() + Duration::from_millis(300)),
+            },
+            |_| {},
+        );
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_closed_connection_can_be_retried_and_an_error_status_carries_its_body() {
+        let server = FakeServer::start(
+            vec![Scripted::Close, Scripted::Status(400, "too long")],
+            1000,
+        );
+        let (result, _) = ask(&server, Duration::from_secs(5), Duration::from_secs(5));
+        let e = result.unwrap_err();
+        assert!(e.is_retryable(), "{e}");
+        assert!(
+            e.to_string().contains("cannot reach the model server"),
+            "{e}"
+        );
+        let (result, _) = ask(&server, Duration::from_secs(5), Duration::from_secs(5));
+        let e = result.unwrap_err();
+        assert!(
+            matches!(&e, Error::Status { code: 400, body } if body == "too long"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn refuses_a_url_that_isnt_plain_http() {
+        let client = Client::new(
+            "https://127.0.0.1:9/v1",
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        );
+        let e = client
+            .chat(
+                &Request {
+                    model: "fake",
+                    messages: &[],
+                    effort: "low",
+                    tools: None,
+                    sampling: None,
+                    deadline: None,
+                },
+                |_| {},
+            )
+            .unwrap_err();
+        assert!(e.to_string().contains("http://"), "{e}");
+    }
 
     fn read(stream: &str) -> Result<Reply, Error> {
-        read_stream(stream.as_bytes(), |_| {})
+        read_stream(stream.as_bytes(), |_| {}, || {})
     }
 
     #[test]
@@ -461,7 +660,8 @@ mod tests {
             "data: [DONE]\n\n",
         );
         let mut pieces = Vec::new();
-        let reply = read_stream(stream.as_bytes(), |p| pieces.push(format!("{p:?}"))).unwrap();
+        let reply =
+            read_stream(stream.as_bytes(), |p| pieces.push(format!("{p:?}")), || {}).unwrap();
         assert_eq!(pieces, ["Reasoning(\"hm\")", "Content(\"4\")"]);
         assert_eq!((&*reply.reasoning, &*reply.content), ("hm", "4"));
         assert_eq!(reply.finish_reason.as_deref(), Some("stop"));

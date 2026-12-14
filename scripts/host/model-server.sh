@@ -12,7 +12,8 @@
 # stop the server without a password, and nothing else: install writes
 # /etc/sudoers.d/quarry-vllm, listing each command in full, because a sudoers
 # wildcard also matches extra arguments (other units). Afterwards:
-#   sudo systemctl start quarry-vllm@bf16.service    (or fp8, bf16-trial, fp8-trial)
+#   sudo systemctl start quarry-vllm@bf16.service
+#     (or fp8, bf16-trial, fp8-trial, bf16-parallel, fp8-parallel)
 #   sudo systemctl stop quarry-vllm@bf16.service
 # or scripts/serve-qwen.sh, which calls these. Nothing starts at boot.
 set -euo pipefail
@@ -25,7 +26,7 @@ run=/usr/local/libexec/quarry-vllm-run
 env=/etc/quarry/vllm.env
 name=quarry-vllm
 sudoers=/etc/sudoers.d/quarry-vllm
-modes=(bf16 fp8 bf16-trial fp8-trial)
+modes=(bf16 fp8 bf16-trial fp8-trial bf16-parallel fp8-parallel)
 
 # One line per command; sudo matches each in full.
 write_sudoers() { # OPERATOR FILE
@@ -57,7 +58,7 @@ check() {
   if [ -f "$env" ] && grep -q '^QUARRY_MODELS=/' "$env"; then pass "$env sets QUARRY_MODELS"
   else fail "$env doesn't set QUARRY_MODELS"; fi
   if [ -f "$sudoers" ] && [ "$(stat -c '%U %a' "$sudoers")" = "root 440" ] && visudo -cqf "$sudoers" \
-    && ! grep -v '^#' "$sudoers" | grep -qvE '^[a-z_][a-z0-9_-]* ALL=\(root\) NOPASSWD: /usr/bin/systemctl (start|stop) quarry-vllm@(bf16|fp8)(-trial)?\.service$'
+    && ! grep -v '^#' "$sudoers" | grep -qvE '^[a-z_][a-z0-9_-]* ALL=\(root\) NOPASSWD: /usr/bin/systemctl (start|stop) quarry-vllm@(bf16|fp8)(-trial|-parallel)?\.service$'
   then pass "$sudoers is valid and allows only starting and stopping the model server"
   else fail "$sudoers is missing, invalid, or allows more"; fi
   if [ -z "$(systemctl list-unit-files --state=enabled --no-legend 'quarry-vllm*')" ]; then pass "nothing starts at boot"

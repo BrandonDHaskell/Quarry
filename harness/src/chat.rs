@@ -11,9 +11,11 @@ use crate::inference::{Client, Message, Piece, Reply, Request, Role};
 use crate::screen;
 
 pub const EFFORTS: [&str; 4] = ["off", "low", "high", "xhigh"];
-/// How long the server may send nothing before a reply is abandoned. Reading
-/// a very long prompt is the slowest quiet stretch.
+/// Silence allowed once a reply has started.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+/// Silence allowed before a reply's first data. With several agents sharing
+/// the model, a request may wait for others' replies and prompts first.
+pub const FIRST_DATA_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Options {
@@ -164,7 +166,7 @@ struct Chat<'a> {
 
 impl<'a> Chat<'a> {
     fn start(options: &'a Options) -> Result<Self, Box<dyn Error>> {
-        let client = Client::new(&options.url, IDLE_TIMEOUT);
+        let client = Client::new(&options.url, FIRST_DATA_TIMEOUT, IDLE_TIMEOUT);
         let model = client.model(options.model.as_deref())?.id;
         Ok(Self {
             client,
