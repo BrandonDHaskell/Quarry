@@ -6,10 +6,10 @@ use std::fmt;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use super::{Config, Kind, Limits, NO_SPACE, Podman, Sandbox};
+use super::{Config, Kind, Limits, NO_SPACE, Podman, Sandbox, podman, slots};
 use crate::events::{self, EventLog};
 
 /// Where and with what a check runs.
@@ -57,6 +57,8 @@ pub const CHECKS: &[(&str, Check)] = &[
     ("crash_cleanup", crash_cleanup),
     ("clean_removes_ended_runs", clean_removes_ended_runs),
     ("diff_round_trip", diff_round_trip),
+    ("slots_kept_apart", slots_kept_apart),
+    ("failures_stay_apart", failures_stay_apart),
     ("unsafe_settings_refused", unsafe_settings_refused),
 ];
 
@@ -654,6 +656,244 @@ fn diff_round_trip(env: &Env, fx: &mut Fixture) -> Result<Status, String> {
     ))
 }
 
+/// A copy of the fixture's source for slot 1's user, as `snapshot.sh` makes
+/// for a real slot.
+fn other_source(env: &Env, fx: &Fixture) -> Result<PathBuf, String> {
+    let copy = fx.dir.join("src-1");
+    let (from, to) = (fx.source.to_string_lossy(), copy.to_string_lossy());
+    env.podman.call(["unshare", "cp", "-a", "--", &from, &to])?;
+    let owner = format!("{0}:{0}", slots::uid(1)?);
+    env.podman
+        .call(["unshare", "chown", "-R", &owner, "--", &to])?;
+    Ok(copy)
+}
+
+/// Tried by slot 1's user against slot 0's files and processes. Every
+/// attempt that works prints a line starting with OPEN.
+const PROBE_OTHER_SLOT: &str = r#"
+echo "me=$(id -u)"
+ls /slot-0 >/dev/null 2>&1 && echo "OPEN list the slot folder"
+cat /slot-0/upper/secret >/dev/null 2>&1 && echo "OPEN read through the slot folder"
+touch /slot-0/upper/planted 2>/dev/null && echo "OPEN write through the slot folder"
+echo planted >> /source-0/README.md 2>/dev/null && echo "OPEN write the source copy"
+targets=0
+for dir in /proc/[0-9]*; do
+  pid=${dir#/proc/}
+  uid=$(grep '^Uid:' "$dir/status" 2>/dev/null | cut -f2)
+  [ "$uid" = 10001 ] || continue
+  targets=$((targets + 1))
+  kill -0 "$pid" 2>/dev/null && echo "OPEN signal process $pid"
+  ls "$dir/root/" >/dev/null 2>&1 && echo "OPEN files of process $pid"
+  cat "$dir/environ" >/dev/null 2>&1 && echo "OPEN environment of process $pid"
+done
+echo "targets=$targets"
+"#;
+
+/// Stands in for an agent that got out of its container: a process as slot
+/// 1's user, with slot 0's folders mounted and its processes visible, tries
+/// to read and change them. A slot's folder belongs to `quarry` with mode
+/// 700, as `quota-slots.sh` makes it, and is what keeps another slot's user
+/// out of its writable layer: Podman's overlay mount gives the layer itself
+/// the source's mode, 755. Processes are kept apart by their user.
+fn slots_kept_apart(env: &Env, fx: &mut Fixture) -> Result<Status, String> {
+    let mut first = fx.start(env, |_| {})?;
+    ok(
+        &mut first,
+        fx,
+        &sh("echo private > /w/secret && echo changed >> /w/README.md"),
+    )?;
+    let other_slot = fx.dir.join("slot-1");
+    fs::create_dir_all(&other_slot)
+        .and_then(|()| fs::set_permissions(&other_slot, fs::Permissions::from_mode(0o700)))
+        .and_then(|()| fs::write(other_slot.join("resolv.conf"), ""))
+        .and_then(|()| {
+            fs::set_permissions(
+                other_slot.join("resolv.conf"),
+                fs::Permissions::from_mode(0o644),
+            )
+        })
+        .map_err(|e| format!("cannot make slot 1: {e}"))?;
+    let mut config = fx.config(env);
+    config.uid = slots::uid(1)?;
+    let slot = podman::mount_path(first.slot())?.to_owned();
+    let source = podman::mount_path(&first.config.source)?.to_owned();
+    let name = format!("{}-other", first.name());
+    let mut args = super::restricted_args(
+        &config,
+        &name,
+        &first.run_id,
+        podman::mount_path(&other_slot)?,
+    );
+    // An init can't be PID 1 in another container's PID namespace.
+    args.retain(|a| a != "--init");
+    args.splice(
+        1..1,
+        [
+            "--rm".to_owned(),
+            "--workdir=/".to_owned(),
+            format!("--pid=container:{}", first.name()),
+        ],
+    );
+    args.extend([
+        format!("--volume={slot}:/slot-0"),
+        format!("--volume={source}:/source-0"),
+        first.image_id.clone(),
+    ]);
+    args.extend(sh(PROBE_OTHER_SLOT));
+    let out = env.podman.call(&args);
+    let diff = first.diff(&mut fx.log);
+    first.remove(&mut fx.log)?;
+    let out = out?;
+    let patch = diff?.patch.unwrap_or_default();
+    let patch = String::from_utf8_lossy(&patch);
+
+    let opened: Vec<&str> = out.lines().filter(|l| l.starts_with("OPEN")).collect();
+    ensure(opened.is_empty(), || {
+        format!("slot 1's user could: {} ({out})", opened.join("; "))
+    })?;
+    ensure(out.starts_with("me=10002\n"), || format!("probe: {out}"))?;
+    let targets: usize = out
+        .lines()
+        .find_map(|l| l.strip_prefix("targets="))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    ensure(targets > 0, || {
+        format!("slot 0's processes weren't visible to try: {out}")
+    })?;
+    ensure(
+        patch.contains("secret") && !patch.contains("planted"),
+        || format!("slot 0's diff: {patch}"),
+    )?;
+    pass(&format!(
+        "slot 1's user couldn't get into slot 0's folder, change its source, \
+         or signal or inspect its {targets} processes"
+    ))
+}
+
+/// Checks one round of the steady slot's command.
+fn steady_round(outcome: &super::Outcome) -> Option<String> {
+    let good = outcome.exit_code == Some(0)
+        && !outcome.timed_out
+        && !outcome.memory_killed
+        && !outcome.disk_full
+        && outcome.output == "42\noriginal\n";
+    (!good).then(|| format!("{outcome:?}"))
+}
+
+/// While one slot runs out of memory, forks too much, uses every CPU it may
+/// and, given a disk slot, fills its disk, another slot keeps running
+/// commands. Each of its commands must give the same result as before.
+fn failures_stay_apart(env: &Env, fx: &mut Fixture) -> Result<Status, String> {
+    let other_source = other_source(env, fx)?;
+    let other_slot = fx.dir.join("slot-1");
+    let disk_slot = env.disk_slot.clone();
+    let fill_disk = disk_slot.is_some();
+    let mut failing = fx.start(env, |c| {
+        c.limits.memory = 256 << 20;
+        c.limits.processes = 64;
+        if let Some(slot) = disk_slot {
+            c.slot = slot;
+        }
+    })?;
+    let mut steady = fx.start(env, |c| {
+        c.slot = other_slot;
+        c.source = other_source;
+        c.uid = slots::uid(1).expect("slot 1 exists");
+    })?;
+    let mut steady_log =
+        EventLog::create(&fx.dir.join("log"), &format!("{}-steady", steady.run_id))
+            .map_err(|e| format!("cannot write the log: {e}"))?;
+
+    let done = AtomicBool::new(false);
+    let mut failures = Vec::new();
+    let (rounds, problems) = std::thread::scope(|s| {
+        let steady_thread = s.spawn(|| {
+            let mut rounds = 0;
+            let mut problems = Vec::new();
+            while rounds == 0 || !done.load(Ordering::Relaxed) {
+                rounds += 1;
+                let command = sh(&format!(
+                    "echo $((6 * 7)); cat /w/README.md; echo {rounds} >> /w/rounds"
+                ));
+                match steady.run(&command, Kind::Command, &mut steady_log) {
+                    Ok(outcome) => problems.extend(steady_round(&outcome)),
+                    Err(e) => problems.push(e),
+                }
+            }
+            (rounds, problems)
+        });
+        let mut step = |what: &'static str, script: &str| {
+            let result = failing.run(&sh(script), Kind::Command, &mut fx.log);
+            failures.push((what, result));
+        };
+        step("memory", "head -c 1G /dev/zero | tail > /dev/null");
+        step(
+            "processes",
+            "for i in $(seq 200); do sleep 60 & done; echo spawned",
+        );
+        step(
+            "cpu",
+            "for i in 1 2 3 4 5 6 7 8; do timeout 3 sh -c 'while :; do :; done' & done; wait",
+        );
+        if fill_disk {
+            step("disk", "head -c 2G /dev/urandom > /w/big");
+        }
+        done.store(true, Ordering::Relaxed);
+        steady_thread
+            .join()
+            .unwrap_or_else(|_| (0, vec!["the steady slot's thread panicked".to_owned()]))
+    });
+    let idle = steady.process_count();
+    let oom_kills = steady.oom_kills();
+    let diff = steady.diff(&mut steady_log);
+    let removed = failing
+        .remove(&mut fx.log)
+        .and(steady.remove(&mut steady_log));
+    removed?;
+
+    let mut wrong = Vec::new();
+    for (what, result) in &failures {
+        let hit = match (*what, result) {
+            ("memory", Ok(o)) => o.memory_killed,
+            ("processes", Ok(o)) => o.output.contains("fork"),
+            ("cpu", Ok(o)) => o.exit_code.is_some() && !o.timed_out,
+            ("disk", Ok(o)) => o.disk_full,
+            (_, _) => false,
+        };
+        if !hit {
+            wrong.push(format!("{what}: {result:?}"));
+        }
+    }
+    ensure(wrong.is_empty(), || {
+        format!(
+            "the failing slot didn't fail as planned: {}",
+            wrong.join("; ")
+        )
+    })?;
+    ensure(problems.is_empty(), || {
+        format!("the steady slot was affected: {}", problems.join("; "))
+    })?;
+    ensure(idle? == super::IDLE_PROCESSES, || {
+        "the steady slot has processes left over".to_owned()
+    })?;
+    ensure(oom_kills.unwrap_or(0) == 0, || {
+        "the steady slot had a memory kill".to_owned()
+    })?;
+    let patch = diff?.patch.unwrap_or_default();
+    let patch = String::from_utf8_lossy(&patch);
+    ensure(
+        patch.contains("rounds")
+            && !patch.contains("big")
+            && patch.matches("diff --git").count() == 1,
+        || format!("the steady slot's diff: {patch}"),
+    )?;
+    let disk = if fill_disk { ", filled its disk" } else { "" };
+    pass(&format!(
+        "{rounds} commands in another slot gave the same result while one ran out of memory, \
+         forked too much, used its CPUs{disk}"
+    ))
+}
+
 fn unsafe_settings_refused(env: &Env, fx: &mut Fixture) -> Result<Status, String> {
     let mut failures = Vec::new();
     let mut expect_err = |what: &str, result: Result<Sandbox, String>, needle: &str| match result {
@@ -718,6 +958,8 @@ mod tests {
             "crash_cleanup",
             "clean_removes_ended_runs",
             "diff_round_trip",
+            "slots_kept_apart",
+            "failures_stay_apart",
             "unsafe_settings_refused",
         ];
         let names: Vec<_> = CHECKS.iter().map(|(n, _)| *n).collect();
@@ -783,6 +1025,14 @@ mod tests {
     #[test]
     fn container_diff_round_trip() {
         run("diff_round_trip");
+    }
+    #[test]
+    fn container_slots_kept_apart() {
+        run("slots_kept_apart");
+    }
+    #[test]
+    fn container_failures_stay_apart() {
+        run("failures_stay_apart");
     }
     #[test]
     fn container_unsafe_settings_refused() {
