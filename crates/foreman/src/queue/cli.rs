@@ -199,6 +199,11 @@ impl Host for RealHost {
             .is_ok()
     }
 
+    fn model_metrics(&mut self, url: &str) -> Option<model::metrics::ServerMetrics> {
+        // Read every poll, so a server that hangs mustn't hold the queue up.
+        model::metrics::read(url, Duration::from_secs(2)).ok()
+    }
+
     fn clean(&mut self) -> Result<usize, String> {
         pit::clean(&self.podman)
     }

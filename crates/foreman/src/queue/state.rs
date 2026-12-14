@@ -62,6 +62,19 @@ pub struct Job {
     /// The lowest `MemAvailable` the queue read while the run was going.
     #[serde(default)]
     pub lowest_mem_available_bytes: Option<u64>,
+    /// The model server while the run was going; `None` if it wasn't read.
+    #[serde(default)]
+    pub model_server: Option<ServerDuringRun>,
+}
+
+/// The model server's counters cover the whole server, so with several
+/// agents a run's preemptions include the others'.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerDuringRun {
+    /// Requests pushed out of the cache, server-wide, during the run.
+    pub preemptions: u64,
+    /// The fullest the cache was, as a whole percentage rounded up.
+    pub peak_kv_cache_percent: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +117,7 @@ impl Job {
             exported: None,
             seconds: None,
             lowest_mem_available_bytes: None,
+            model_server: None,
         }
     }
 
@@ -119,6 +133,7 @@ impl Job {
         self.exported = None;
         self.seconds = None;
         self.lowest_mem_available_bytes = None;
+        self.model_server = None;
     }
 
     /// Whether it passed the final check and the cheating scan raised no

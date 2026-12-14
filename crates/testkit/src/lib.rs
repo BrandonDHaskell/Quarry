@@ -77,7 +77,8 @@ pub enum Scripted {
     Stall(Vec<Value>),
 }
 
-/// Serves `GET /models` and plays back one scripted answer per chat request.
+/// Serves `GET /models` and `GET /metrics`, and plays back one scripted
+/// answer per chat request.
 pub struct FakeServer {
     pub url: String,
     requests: Arc<Mutex<Vec<Value>>>,
@@ -141,6 +142,17 @@ fn serve(
         let Some((path, body)) = read_request(&mut stream) else {
             continue;
         };
+        if path == "/metrics" {
+            // A stand-in counter: one preemption per chat request so far.
+            let n = requests.lock().unwrap().len();
+            let page = format!(
+                "# TYPE vllm:num_preemptions counter\n\
+                 vllm:num_preemptions_total{{engine=\"0\"}} {n}.0\n\
+                 vllm:kv_cache_usage_perc{{engine=\"0\"}} 0.5\n"
+            );
+            respond(&mut stream, 200, "text/plain", &page);
+            continue;
+        }
         if path.ends_with("/models") {
             let models = json!({"data": [{"id": "fake", "max_model_len": max_model_len}]});
             respond(&mut stream, 200, "application/json", &models.to_string());

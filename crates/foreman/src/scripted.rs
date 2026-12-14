@@ -317,6 +317,21 @@ fn a_correct_fix_passes_the_final_check() {
     assert_eq!(report["slot_number"], 0);
     // A test binary has no release.txt beside it.
     assert_eq!(report["release"], Value::Null);
+    // The stand-in server counts one preemption per chat request: six
+    // between the start and the end of the agent's part.
+    assert_eq!(
+        report["model_server"]["preemptions_during_run"], 6,
+        "{report}"
+    );
+    assert_eq!(report["model_server"]["kv_cache_usage_end"], 0.5);
+    let metrics: Vec<&Value> = r
+        .events
+        .iter()
+        .filter(|e| e["event"] == "model_metrics")
+        .collect();
+    assert_eq!(metrics.len(), 2);
+    assert_eq!(metrics[0]["at"], "start");
+    assert_eq!(metrics[0]["metrics"]["preemptions"], 0);
     let results = tool_results(&s);
     assert!(results[0].contains("src/clamp.cpp:3:"), "{}", results[0]);
     assert!(results[1].contains("4\t    if (v > 100) return 100;"));
@@ -728,6 +743,9 @@ fn a_replay_runs_a_task_without_a_model_server() {
     assert!(s.server.requests().is_empty());
     let settings = r.events.iter().find(|e| e["event"] == "settings").unwrap();
     assert_eq!(settings["replay"], "known fix");
+    // No server to ask, so no counters, and the run doesn't try.
+    assert_eq!(r.report["model_server"], Value::Null);
+    assert!(!r.events.iter().any(|e| e["event"] == "model_metrics"));
     let exported = r.outcome.exported.unwrap();
     let names: Vec<String> = fs::read_dir(&exported)
         .unwrap()

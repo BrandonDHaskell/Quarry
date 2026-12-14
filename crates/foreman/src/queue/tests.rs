@@ -55,6 +55,9 @@ struct FakeHost {
     falling: u64,
     model: bool,
     cleans: usize,
+    /// The server's counters, if it has any: each read finds one more
+    /// preemption and a fuller cache.
+    metrics: Option<u64>,
 }
 
 impl Host for FakeHost {
@@ -69,6 +72,18 @@ impl Host for FakeHost {
     fn model_up(&mut self, _url: &str) -> bool {
         self.model
     }
+    fn model_metrics(&mut self, _url: &str) -> Option<model::metrics::ServerMetrics> {
+        let reads = self.metrics.as_mut()?;
+        *reads += 1;
+        #[expect(clippy::cast_precision_loss, reason = "small test counts")]
+        let usage = (*reads as f64 * 0.01).min(1.0);
+        Some(model::metrics::ServerMetrics {
+            preemptions: *reads,
+            kv_cache_usage: usage,
+            requests_running: 1,
+            requests_waiting: 0,
+        })
+    }
     fn clean(&mut self) -> Result<usize, String> {
         self.cleans += 1;
         Ok(0)
@@ -81,6 +96,7 @@ fn host() -> FakeHost {
         falling: 0,
         model: true,
         cleans: 0,
+        metrics: None,
     }
 }
 
@@ -654,4 +670,54 @@ fn durations_and_sizes_read_well() {
     assert_eq!(state::duration(725), "12m05s");
     assert_eq!(state::duration(7380), "2h03m");
     assert_eq!(state::gigabytes(40_200_000_000), "40.2 GB");
+}
+
+#[test]
+fn the_model_servers_preemptions_and_cache_use_are_recorded() {
+    let s = setup(2);
+    s.task("a-task", "pass");
+    s.task("b-task", "pass");
+    let mut h = host();
+    h.metrics = Some(0);
+    let (result, journal) = s.run(&mut h);
+    assert_eq!(result.unwrap(), Ended::Empty);
+    let status: Value = serde_json::from_str(
+        &fs::read_to_string(s.options.status_dir.join("status.json")).unwrap(),
+    )
+    .unwrap();
+    let total = status["model_server"]["preemptions"].as_u64().unwrap();
+    let peak = status["model_server"]["peak_kv_cache_percent"]
+        .as_u64()
+        .unwrap();
+    assert!(peak > 0, "{status}");
+    assert_eq!(status["model_server"]["server_wide"], true);
+    for name in ["a-task", "b-task"] {
+        let run = s.job(name).model_server.unwrap();
+        // Each read finds one more, so a run that saw two reads counts one.
+        assert!(run.preemptions <= total, "{run:?} {total}");
+        assert!(run.peak_kv_cache_percent >= 1);
+        assert!(u64::from(run.peak_kv_cache_percent) <= peak);
+    }
+    assert!(journal.contains("server preemption(s))"), "{journal}");
+    assert!(
+        journal.contains(&format!(
+            "queue: model server while agents ran: {total} preemption(s), cache at most {peak}% full"
+        )),
+        "{journal}"
+    );
+}
+
+#[test]
+fn without_server_counters_nothing_is_recorded() {
+    let s = setup(1);
+    s.task("a-task", "pass");
+    let (result, journal) = s.run(&mut host());
+    assert_eq!(result.unwrap(), Ended::Empty);
+    assert_eq!(s.job("a-task").model_server, None);
+    let status: Value = serde_json::from_str(
+        &fs::read_to_string(s.options.status_dir.join("status.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status["model_server"], Value::Null);
+    assert!(!journal.contains("model server while"), "{journal}");
 }
