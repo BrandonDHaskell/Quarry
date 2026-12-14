@@ -20,6 +20,10 @@ const HELPER_TIME: Duration = Duration::from_secs(120);
 const CTEST_LOG: &str = "/tmp/quarry-check.log";
 const MAX_LOG: usize = 16 * 1024 * 1024;
 const RERUNS: usize = 2;
+/// Where CTest keeps every test's output, under the test folder.
+const LAST_TEST_LOG: &str = "Testing/Temporary/LastTest.log";
+const MAX_TEST_OUTPUT: usize = 16 * 1024;
+const MAX_FAILURES_LOGGED: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -334,5 +338,48 @@ fn ctest(
             "results": found.iter().map(|(k, v)| (k.clone(), describe(v))).collect::<BTreeMap<_, _>>(),
         }),
     )?;
+    log_failures(sandbox, task, only, &found, log)?;
     Ok(found)
+}
+
+/// Logs the own output of the tests that didn't pass, from CTest's
+/// `LastTest.log`. The summary CTest prints doesn't include it, and adding
+/// `--output-on-failure` would let a test print result lines of its own
+/// into the text the results are read from. This goes to the log only:
+/// the agent has stopped by now.
+fn log_failures(
+    sandbox: &Sandbox,
+    task: &Task,
+    only: Option<&str>,
+    found: &BTreeMap<String, TestState>,
+    log: &mut EventLog,
+) -> Result<(), String> {
+    let failed: Vec<&str> = found
+        .iter()
+        .filter(|(_, state)| **state != TestState::Passed)
+        .map(|(name, _)| name.as_str())
+        .take(MAX_FAILURES_LOGGED)
+        .collect();
+    if failed.is_empty() {
+        return Ok(());
+    }
+    let path = format!("{}/{LAST_TEST_LOG}", task.test_dir);
+    let read = exec(sandbox, &["cat", "--", &path], None)?;
+    let fields = if read.success() {
+        let text = String::from_utf8_lossy(&read.stdout);
+        let outputs = results::test_outputs(&text, &failed, MAX_TEST_OUTPUT);
+        let not_found: Vec<&str> = failed
+            .iter()
+            .copied()
+            .filter(|n| !outputs.contains_key(*n))
+            .collect();
+        json!({"only": only, "output": outputs, "not_found": not_found})
+    } else {
+        json!({
+            "only": only,
+            "tests": failed,
+            "error": format!("cannot read {path}: {}", read.stderr.trim()),
+        })
+    };
+    event(log, "check_failures", fields)
 }
