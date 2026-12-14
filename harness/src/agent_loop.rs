@@ -208,6 +208,29 @@ pub struct End {
     pub answer: Option<String>,
     pub steps: u64,
     pub tokens: Tokens,
+    pub model_time: ModelTime,
+}
+
+/// Time spent on the model's replies, from the replies that arrived whole.
+/// The wait for first data includes time queued behind other agents'
+/// requests, so it shows when agents share the server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct ModelTime {
+    pub replies: u64,
+    pub total_seconds: f64,
+    pub longest_seconds: f64,
+    pub first_data_total_seconds: f64,
+    pub first_data_longest_seconds: f64,
+}
+
+impl ModelTime {
+    fn add(&mut self, t: &inference::Timing) {
+        self.replies += 1;
+        self.total_seconds += t.total_seconds;
+        self.longest_seconds = self.longest_seconds.max(t.total_seconds);
+        self.first_data_total_seconds += t.first_data_seconds;
+        self.first_data_longest_seconds = self.first_data_longest_seconds.max(t.first_data_seconds);
+    }
 }
 
 /// Runs the loop to its end, printing one line per tool call to `progress`.
@@ -243,6 +266,7 @@ pub fn run(
         messages: Vec::new(),
         sent: 0,
         last_usage: None,
+        model_time: ModelTime::default(),
     };
     let (stop, answer) = run.go()?;
     Ok(End {
@@ -250,6 +274,7 @@ pub fn run(
         answer,
         steps: run.step,
         tokens: run.tokens,
+        model_time: run.model_time,
     })
 }
 
@@ -266,6 +291,7 @@ struct Run<'a> {
     /// How many messages earlier requests already logged.
     sent: usize,
     last_usage: Option<inference::Usage>,
+    model_time: ModelTime,
 }
 
 type Stop = (StopReason, Option<String>);
@@ -360,6 +386,7 @@ impl Run<'_> {
                 .completion
                 .saturating_add(usage.completion_tokens);
             self.last_usage = Some(usage);
+            self.model_time.add(&reply.timing);
             self.event(
                 "response",
                 json!({

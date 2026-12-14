@@ -296,6 +296,21 @@ fn a_correct_fix_passes_the_final_check() {
     assert_eq!(r.report["tests"]["negative"], "passed");
     assert_eq!(r.report["tests"]["clamp"], "passed");
     assert_eq!(r.report["verified_with_rerun"], false);
+    // Timing, and what the run used. Six scripted replies, no real wait.
+    let report = &r.report;
+    assert_eq!(report["model_time"]["replies"], 6, "{report}");
+    let wall = report["wall_seconds"].as_f64().unwrap();
+    let agent = report["agent_seconds"].as_f64().unwrap();
+    let check = report["check_seconds"].as_f64().unwrap();
+    assert!(
+        agent > 0.0 && check > 0.0 && agent + check <= wall,
+        "{report}"
+    );
+    assert!(report["started"].as_str().unwrap() <= report["ended"].as_str().unwrap());
+    assert_eq!(report["seed"], s.settings.seed);
+    assert_eq!(report["slot_number"], 0);
+    // A test binary has no release.txt beside it.
+    assert_eq!(report["release"], Value::Null);
     let results = tool_results(&s);
     assert!(results[0].contains("src/clamp.cpp:3:"), "{}", results[0]);
     assert!(results[1].contains("4\t    if (v > 100) return 100;"));

@@ -73,11 +73,12 @@ pub fn render(jobs: &[Job]) -> String {
         ));
         for (rank, job) in passed.iter().enumerate() {
             out.push_str(&format!(
-                "  {}. {}  run {}  seed {}\n",
+                "  {}. {}  run {}  seed {}{}\n",
                 rank + 1,
                 job.name,
                 clean(job.run.as_deref().unwrap_or("?")),
-                job.seed.map_or("?".to_owned(), |s| s.to_string())
+                job.seed.map_or("?".to_owned(), |s| s.to_string()),
+                took(job)
             ));
             if let Some(d) = job.diff {
                 out.push_str(&format!(
@@ -99,7 +100,12 @@ pub fn render(jobs: &[Job]) -> String {
         if !rest.is_empty() {
             out.push_str("  not listed:\n");
             for job in rest {
-                out.push_str(&format!("     {}  {}\n", job.name, outcome(job)));
+                out.push_str(&format!(
+                    "     {}  {}{}\n",
+                    job.name,
+                    outcome(job),
+                    took(job)
+                ));
             }
         }
         out.push('\n');
@@ -113,6 +119,13 @@ pub fn render(jobs: &[Job]) -> String {
         );
     }
     out
+}
+
+/// The run's time, if it ran.
+fn took(job: &Job) -> String {
+    job.seconds
+        .map(|s| format!("  took {}", super::state::duration(s)))
+        .unwrap_or_default()
 }
 
 /// Why an attempt isn't listed.
