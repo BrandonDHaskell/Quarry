@@ -22,6 +22,8 @@ set -euo pipefail
 umask 022
 
 die() { echo "snapshot.sh: $*" >&2; exit 1; }
+# Progress goes to standard error: standard output is only the path.
+note() { echo "snapshot.sh: $*" >&2; }
 
 # The files belong to the agent's sub-UID, so quarry acts on them from its
 # user namespace, where it has owner rights over its sub-UIDs. Outside it,
@@ -58,9 +60,11 @@ if [ "$uid" != 10001 ]; then
     [ "$(btrfs property get -ts "$snap" ro 2>/dev/null)" = ro=true ] || die "$snap exists but isn't read-only"
     if [ "$(as_owner stat -c %u "$snap")" = "$uid" ] &&
       [ -z "$(as_owner find "$snap" ! -type l ! -perm -o+r -print -quit)" ]; then
+      note "reused $snap"
       echo "$snap"
       exit 0
     fi
+    note "remaking $snap: wrong owner or unreadable files"
     as_owner btrfs property set -ts "$snap" ro false
     as_owner btrfs subvolume delete "$snap" >/dev/null
   fi
@@ -71,6 +75,7 @@ if [ "$uid" != 10001 ]; then
   as_owner btrfs subvolume snapshot -r "$build" "$snap" >/dev/null
   as_owner btrfs subvolume delete "$build" >/dev/null
   [ "$(btrfs property get -ts "$snap" ro 2>/dev/null)" = ro=true ] || die "$snap isn't read-only"
+  note "made $snap for UID $uid"
   echo "$snap"
   exit 0
 fi
@@ -82,15 +87,20 @@ if [ -e "$snap" ]; then
   [ "$(btrfs property get -ts "$snap" ro 2>/dev/null)" = ro=true ] || die "$snap exists but isn't read-only"
   # One made under a closed umask can't be fixed in place; make it again.
   if [ -z "$(as_owner find "$snap" ! -type l ! -perm -o+r -print -quit)" ]; then
+    note "reused $snap"
     echo "$snap"
     exit 0
   fi
+  note "remaking $snap: unreadable files"
   as_owner btrfs property set -ts "$snap" ro false
   as_owner btrfs subvolume delete "$snap" >/dev/null
 fi
 mkdir -p "$qdata/build" "$qdata/snap"
 # A build folder can only be left from an attempt that failed part way.
-if [ -e "$build" ]; then as_owner btrfs subvolume delete "$build" >/dev/null; fi
+if [ -e "$build" ]; then
+  note "deleting $build, left by an attempt that failed"
+  as_owner btrfs subvolume delete "$build" >/dev/null
+fi
 
 btrfs subvolume create "$build" >/dev/null
 # Check out through a temporary index rather than git archive, which would
@@ -105,4 +115,5 @@ as_owner btrfs subvolume snapshot -r "$build" "$snap" >/dev/null
 as_owner btrfs subvolume delete "$build" >/dev/null
 
 [ "$(btrfs property get -ts "$snap" ro 2>/dev/null)" = ro=true ] || die "$snap isn't read-only"
+note "made $snap from commit $sha"
 echo "$snap"

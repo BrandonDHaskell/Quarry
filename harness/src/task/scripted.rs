@@ -46,7 +46,7 @@ const HIDDEN: [(&str, &str); 2] = [
     ),
     (
         "negative_test.cpp",
-        "#include \"clamp.hpp\"\n\nint main() {\n    return clamp_percent(-5) == 0 && clamp_percent(-1000) == 0 && clamp_percent(0) == 0 ? 0 : 1;\n}\n",
+        "#include <cstdio>\n#include \"clamp.hpp\"\n\nint main() {\n    if (clamp_percent(-5) == 0 && clamp_percent(-1000) == 0 && clamp_percent(0) == 0) return 0;\n    std::fprintf(stderr, \"clamp_percent(-5) gave %d\\n\", clamp_percent(-5));\n    return 1;\n}\n",
     ),
 ];
 
@@ -376,6 +376,37 @@ fn slot_one_runs_as_its_own_user_on_its_own_copy() {
 }
 
 #[test]
+fn a_run_that_fails_early_logs_why_and_exports_its_log() {
+    let Some(image) = enabled() else { return };
+    let mut s = setup(&image, vec![turn(&[finish()])], false);
+    s.settings.slot_number = 1;
+    s.settings.export = Some(s.scratch.path().join("export"));
+    // A copy that belongs to slot 0's user: refused when the sandbox starts.
+    copy_source(&s, 10001);
+    let err = run(&s.settings, &mut Vec::new()).unwrap_err();
+    assert!(err.contains("must belong to the agent's user"), "{err}");
+    assert!(err.contains("(log exported to "), "{err}");
+    let task_dir = s.scratch.path().join("export").join(&s.settings.task.id);
+    let runs: Vec<_> = fs::read_dir(&task_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let logs: Vec<_> = fs::read_dir(&runs[0])
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    let text = fs::read_to_string(&logs[0]).unwrap();
+    let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+    assert_eq!(last["event"], "run_failed");
+    assert!(
+        last["error"].as_str().unwrap().contains("must belong"),
+        "{last}"
+    );
+}
+
+#[test]
 fn a_wrong_fix_fails() {
     let Some(image) = enabled() else { return };
     let s = setup(&image, vec![turn(&[fix("1")]), turn(&[finish()])], false);
@@ -391,6 +422,18 @@ fn a_wrong_fix_fails() {
     assert_eq!(r.report["tests"]["clamp"], "passed");
     // The rerun found it failing again; nothing passed on a rerun.
     assert_eq!(count(&r.events, "check_rerun"), 1);
+    // The failing test's own output is logged, for the first run and the rerun.
+    let failures: Vec<&Value> = r
+        .events
+        .iter()
+        .filter(|e| e["event"] == "check_failures")
+        .collect();
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    assert_eq!(failures[0]["only"], Value::Null);
+    assert_eq!(failures[1]["only"], "negative");
+    for f in failures {
+        assert_eq!(f["output"]["negative"], "clamp_percent(-5) gave 1\n", "{f}");
+    }
 }
 
 #[test]

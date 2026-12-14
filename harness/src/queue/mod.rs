@@ -341,13 +341,17 @@ impl<'a> Queue<'a> {
                         (new_status, Some(stop), verdict, None, is_error, down)
                     }
                     None => {
-                        let note = match (killed, status) {
+                        let mut note = match (killed, status) {
                             (true, _) => "ended after the stop grace period".to_owned(),
                             (false, Some(s)) => {
                                 format!("the harness ended without a report ({s})")
                             }
                             (false, None) => "the harness process was lost".to_owned(),
                         };
+                        if let Some(why) = self.why_no_report(&running.run) {
+                            note.push_str(": ");
+                            note.push_str(&why);
+                        }
                         let new_status = if killed {
                             Status::Stopped
                         } else {
@@ -369,15 +373,28 @@ impl<'a> Queue<'a> {
                 running.slot.number,
                 verdict.as_deref().unwrap_or("")
             );
-            let export = self.o.export.clone();
+            let task_id = self.job_mut(&name).task_id.clone();
+            let exported = match (&self.o.export, task_id) {
+                (Some(dir), Some(id)) => {
+                    match self.export_extras(dir, &id, &running.run, details.is_none()) {
+                        Ok(target) => Some(target.display().to_string()),
+                        Err(e) => {
+                            self.say(&format!("{name}: run {}: {e}", running.run));
+                            // The harness exports its own files with its report.
+                            details
+                                .is_some()
+                                .then(|| dir.join(&id).join(&running.run).display().to_string())
+                        }
+                    }
+                }
+                _ => None,
+            };
             let job = self.job_mut(&name);
+            job.exported = exported;
             if let Some(d) = details {
                 job.diff = d.diff;
                 job.gaming_flags = d.gaming_flags;
                 job.gaming_attempted = d.gaming_attempted;
-                job.exported = export
-                    .zip(job.task_id.as_ref())
-                    .map(|(dir, id)| dir.join(id).join(&running.run).display().to_string());
             }
             job.ended = Some(now);
             job.status = new_status;
@@ -403,6 +420,53 @@ impl<'a> Queue<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Copies a run's progress file to its export folder, and its log too
+    /// when it has no report: a harness that ended early may not have
+    /// exported anything, and the maintainer can't read `out`.
+    fn export_extras(
+        &self,
+        dir: &Path,
+        task_id: &str,
+        run: &str,
+        no_report: bool,
+    ) -> Result<PathBuf, String> {
+        let target = dir.join(task_id).join(run);
+        let mut files = vec![self.o.out.join(format!("{run}.progress.txt"))];
+        let log = self.o.out.join(format!("{run}.jsonl"));
+        if no_report && log.exists() && !target.join(format!("{run}.jsonl")).exists() {
+            files.push(log);
+        }
+        files.retain(|f| f.exists());
+        crate::task::export(dir, task_id, run, &files)
+            .map_err(|e| format!("cannot export the progress file: {e}"))
+    }
+
+    /// Why a run ended without a report, in one line: the error its log
+    /// ends with, or else the last lines it printed (a crash's message).
+    fn why_no_report(&self, run: &str) -> Option<String> {
+        const MAX: usize = 400;
+        let log = tail(&self.o.out.join(format!("{run}.jsonl")), 64 * 1024);
+        let last = log
+            .as_deref()
+            .and_then(|t| t.lines().last())
+            .and_then(|l| serde_json::from_str::<Value>(l).ok());
+        if let Some(event) = last
+            && event["event"] == "run_failed"
+            && let Some(error) = event["error"].as_str()
+        {
+            return Some(crate::screen::one_line(error, MAX));
+        }
+        let progress = tail(&self.o.out.join(format!("{run}.progress.txt")), 4096)?;
+        let lines: Vec<&str> = progress.lines().filter(|l| !l.trim().is_empty()).collect();
+        let from = lines.len().saturating_sub(3);
+        let text = lines[from..]
+            .iter()
+            .map(|l| l.trim())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        (!text.is_empty()).then(|| crate::screen::one_line(&text, MAX))
     }
 
     /// Reads stop requests newer than this queue's start.
@@ -539,6 +603,11 @@ impl<'a> Queue<'a> {
                     crate::screen::clean(String::from_utf8_lossy(&out.stderr).trim())
                 ));
             }
+            // Its steps: the mirror, the snapshot made or reused, images.
+            let text = String::from_utf8_lossy(&out.stderr);
+            for line in text.lines().filter(|l| !l.trim().is_empty()).take(20) {
+                self.say(&format!("{name}: {}", crate::screen::one_line(line, 300)));
+            }
         }
         let mut all: Vec<Slot> = self.running.values().map(|r| r.slot.clone()).collect();
         all.push(slot.clone());
@@ -624,6 +693,24 @@ impl<'a> Queue<'a> {
 /// process forked elsewhere in this process at the moment the program file
 /// was written can hold it open for writing until that process execs. The
 /// tests write their stand-in harness just before running it.
+/// The last `max` bytes of a file, from its first whole line, or `None` if
+/// it can't be read.
+fn tail(path: &Path, max: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let from = len.saturating_sub(max);
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max).read_to_end(&mut bytes).ok()?;
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if from > 0 {
+        let start = text.find('\n').map_or(text.len(), |at| at + 1);
+        text.drain(..start);
+    }
+    Some(text)
+}
+
 fn spawn(command: &mut Command) -> std::io::Result<Child> {
     let mut tries = 0;
     loop {

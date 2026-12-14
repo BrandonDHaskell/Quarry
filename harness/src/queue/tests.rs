@@ -37,7 +37,8 @@ case $(cat "$dir/fake") in
   pass) sleep 0.3; report finished verified_success; finish ;;
   error) report harness_error not_verified "boom"; finish ;;
   model-down) report harness_error no_diff "cannot reach the model server; it may be loading"; finish ;;
-  crash) rm -f "$out/active/$run"; exit 3 ;;
+  crash) echo "  shell: make" >&2; echo "thread 'main' panicked at src/x.rs:1:1:" >&2; echo "kaboom" >&2; rm -f "$out/active/$run"; exit 3 ;;
+  early) printf '{"event":"task"}\n{"event":"run_failed","error":"cannot start: no image\\n(log exported)"}\n' >"$out/$run.jsonl"; echo "cannot start: no image" >&2; rm -f "$out/active/$run"; exit 1 ;;
   obey) while [ ! -e "$stop" ]; do sleep 0.05; done; report stopped failed; finish ;;
   ignore) while :; do sleep 0.05; done ;;
 esac
@@ -228,13 +229,55 @@ fn a_crash_ends_only_that_agent_and_its_containers_are_removed() {
     assert_eq!(result.unwrap(), Ended::Empty);
     let a = s.job("a-task");
     assert_eq!(a.status, Status::Failed);
-    assert!(a.note.unwrap().contains("without a report"));
+    let note = a.note.unwrap();
+    assert!(note.contains("without a report"), "{note}");
+    // The crash's last lines, so the reason shows without the run's account.
+    assert!(
+        note.ends_with(": shell: make | thread 'main' panicked at src/x.rs:1:1: | kaboom"),
+        "{note}"
+    );
     assert_eq!(s.job("b-task").status, Status::Done);
     assert_eq!(s.job("c-task").status, Status::Done);
     assert!(
         h.cleans >= 2,
         "a clean at the start and one after the crash"
     );
+}
+
+#[test]
+fn a_run_without_a_report_has_its_error_and_files_exported() {
+    let mut s = setup(2);
+    s.options.export = Some(s.scratch.path().join("export"));
+    s.task("a-task", "early");
+    s.task("b-task", "pass");
+    let mut h = host();
+    let (result, _) = s.run(&mut h);
+    assert_eq!(result.unwrap(), Ended::Empty);
+    let a = s.job("a-task");
+    assert_eq!(a.status, Status::Failed);
+    let note = a.note.unwrap();
+    // The error from the log's last event, on one line.
+    assert!(
+        note.ends_with("(exit status: 1): cannot start: no image (log exported)"),
+        "{note}"
+    );
+    let run = a.run.unwrap();
+    let folder = s.scratch.path().join(format!("export/a-task/{run}"));
+    assert_eq!(a.exported.as_deref(), folder.to_str());
+    let progress = fs::read_to_string(folder.join(format!("{run}.progress.txt"))).unwrap();
+    assert_eq!(progress, "cannot start: no image\n");
+    let log = fs::read_to_string(folder.join(format!("{run}.jsonl"))).unwrap();
+    assert!(log.contains("run_failed"), "{log}");
+    // A run with a report: the harness exported its own files, and the queue
+    // adds only the progress file.
+    let b = s.job("b-task");
+    let run = b.run.unwrap();
+    let folder = s.scratch.path().join(format!("export/b-task/{run}"));
+    let names: Vec<String> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, [format!("{run}.progress.txt")]);
 }
 
 #[test]
@@ -522,4 +565,40 @@ fn refuses_a_bad_job_count() {
     let mut s = setup(1);
     s.options.jobs = 5;
     assert!(s.run(&mut host()).0.unwrap_err().contains("--jobs"));
+}
+
+#[test]
+fn the_prepare_steps_reach_the_journal_and_a_failed_one_is_named() {
+    let mut s = setup(1);
+    let prepare = s.scratch.path().join("prepare");
+    fs::write(
+        &prepare,
+        "#!/bin/bash\n\
+         case $(basename \"$1\") in\n\
+         good) echo 'prepare-task.sh: reused /snap/abc' >&2; echo 'prepare-task.sh: good is ready for slot 0' >&2 ;;\n\
+         *) echo 'prepare-task.sh: failed while loading image polyfetch' >&2; exit 1 ;;\n\
+         esac\n",
+    )
+    .unwrap();
+    fs::set_permissions(&prepare, fs::Permissions::from_mode(0o755)).unwrap();
+    s.options.prepare = Some(prepare);
+    s.task("good", "pass");
+    s.task("bad", "pass");
+    let (result, journal) = s.run(&mut host());
+    assert_eq!(result.unwrap(), Ended::Empty);
+    assert!(
+        journal.contains("queue: good: prepare-task.sh: reused /snap/abc\n"),
+        "{journal}"
+    );
+    assert!(
+        journal.contains("queue: good: prepare-task.sh: good is ready for slot 0\n"),
+        "{journal}"
+    );
+    let bad = s.job("bad");
+    assert_eq!(bad.status, Status::Failed);
+    let note = bad.note.unwrap();
+    assert!(
+        note.contains("failed while loading image polyfetch"),
+        "{note}"
+    );
 }

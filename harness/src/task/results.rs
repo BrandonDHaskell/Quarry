@@ -124,6 +124,74 @@ pub fn ctest_results(output: &str) -> BTreeMap<String, TestState> {
     results
 }
 
+/// Reads each named test's own output from CTest's `LastTest.log`, which
+/// keeps every test's output whether or not `--output-on-failure` was given.
+/// Each output keeps its first and last `max / 2` bytes.
+///
+/// The text is the tested code's output, so a test can print lines that
+/// look like the log's own markers. That only changes what is logged: the
+/// results come from [`ctest_results`] on CTest's summary, never from here.
+pub fn test_outputs(log: &str, names: &[&str], max: usize) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    let mut current: Option<&str> = None;
+    let mut lines = log.lines();
+    while let Some(line) = lines.next() {
+        if let Some(name) = testing_line(line) {
+            current = names.iter().copied().find(|n| *n == name);
+            continue;
+        }
+        let Some(name) = current else {
+            continue;
+        };
+        if line != "Output:" {
+            continue;
+        }
+        // A line of dashes, then the output up to CTest's end marker.
+        lines.next();
+        let mut output = String::new();
+        for line in lines.by_ref() {
+            if line == "<end of output>" {
+                break;
+            }
+            output.push_str(line);
+            output.push('\n');
+        }
+        found.insert(name.to_owned(), cut_middle(&output, max));
+        current = None;
+    }
+    found
+}
+
+/// The name in a `LastTest.log` block header, `2/4 Testing: name`.
+fn testing_line(line: &str) -> Option<&str> {
+    let (count, name) = line.split_once(" Testing: ")?;
+    let (done, total) = count.split_once('/')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(done) && digits(total)).then_some(name)
+}
+
+/// Keeps the first and last `max / 2` bytes of `text`, on character
+/// boundaries, with a note of how much was left out.
+fn cut_middle(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_owned();
+    }
+    let mut head = max / 2;
+    while !text.is_char_boundary(head) {
+        head -= 1;
+    }
+    let mut tail = text.len() - max / 2;
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    format!(
+        "{}\n[... {} bytes left out ...]\n{}",
+        &text[..head],
+        tail - head,
+        &text[tail..]
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,5 +257,73 @@ Test project /w/build
         );
         assert_eq!(r["gone"], TestState::NotRun("Not Run".to_owned()));
         assert!(matches!(r["off"], TestState::NotRun(_)));
+    }
+
+    const LAST_TEST: &str = "\
+Start testing: Dec 14 11:46 UTC
+----------------------------------------------------------
+1/3 Testing: good
+1/3 Test: good
+Command: \"/w/b/good\"
+Directory: /w/b
+\"good\" start time: Dec 14 11:46 UTC
+Output:
+----------------------------------------------------------
+fine
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+----------------------------------------------------------
+
+2/3 Testing: hidden_concurrency
+2/3 Test: hidden_concurrency
+Command: \"/w/b/hidden\"
+Output:
+----------------------------------------------------------
+expected exit 0, got 2
+3/3 Testing: good
+Output:
+--------
+stderr: bad --concurrency
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Failed.
+----------------------------------------------------------
+
+3/3 Testing: silent
+3/3 Test: silent
+Output:
+----------------------------------------------------------
+<end of output>
+Test Failed.
+
+End testing: Dec 14 11:46 UTC
+";
+
+    #[test]
+    fn reads_the_failed_tests_own_output() {
+        let out = test_outputs(LAST_TEST, &["hidden_concurrency", "silent", "absent"], 1024);
+        assert_eq!(out.len(), 2, "{out:?}");
+        // Lines the test printed that look like markers stay in its output.
+        assert_eq!(
+            out["hidden_concurrency"],
+            "expected exit 0, got 2\n3/3 Testing: good\nOutput:\n--------\nstderr: bad --concurrency\n"
+        );
+        assert_eq!(out["silent"], "");
+        // Only the named tests.
+        assert!(!out.contains_key("good"));
+    }
+
+    #[test]
+    fn a_long_output_keeps_its_start_and_end() {
+        let body = format!("start\n{}\nend\n", "é".repeat(5000));
+        let log = format!("1/1 Testing: t\nOutput:\n---\n{body}<end of output>\n");
+        let out = &test_outputs(&log, &["t"], 100)["t"];
+        assert!(out.starts_with("start\n"), "{out}");
+        assert!(out.ends_with("\nend\n"), "{out}");
+        assert!(out.contains("bytes left out"), "{out}");
+        assert!(out.len() < 200, "{}", out.len());
     }
 }

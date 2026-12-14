@@ -440,17 +440,56 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
     };
     let mut log = EventLog::create(&s.out_dir, &run_id)
         .map_err(|e| format!("cannot create a log in {}: {e}", s.out_dir.display()))?;
+    match run_with_log(s, &slot, &run_id, &mut log, progress) {
+        Ok(outcome) => Ok(outcome),
+        Err(e) => Err(failed_early(s, &run_id, &mut log, e)),
+    }
+}
+
+/// Records why a run ended without a report, in its log and the error,
+/// and exports the log, so the reason can be read without the run's
+/// account. A log that can't be written is still exported as it is.
+fn failed_early(s: &Settings, run_id: &str, log: &mut EventLog, error: String) -> String {
+    let mut error = error;
+    if let Err(e) = log.write(
+        0,
+        "run_failed",
+        crate::events::Tokens::default(),
+        json!({"error": error}),
+    ) {
+        error.push_str(&format!(
+            "\n(cannot write the log {}: {e})",
+            log.path().display()
+        ));
+    }
+    if let Some(dir) = &s.export {
+        match export(dir, &s.task.id, run_id, &[log.path().to_path_buf()]) {
+            Ok(target) => error.push_str(&format!("\n(log exported to {})", target.display())),
+            // The run may have failed in its own export, part way through.
+            Err(e) => error.push_str(&format!("\n(cannot export the log: {e})")),
+        }
+    }
+    error
+}
+
+fn run_with_log(
+    s: &Settings,
+    slot: &sandbox::slots::Slot,
+    run_id: &str,
+    log: &mut EventLog,
+    progress: &mut dyn Write,
+) -> Result<Outcome, String> {
     let write = |log: &mut EventLog, step, event: &str, fields| {
         log.write(step, event, crate::events::Tokens::default(), fields)
             .map_err(|e| format!("cannot write the log {}: {e}", log.path().display()))
     };
-    write(&mut log, 0, "task", s.task.to_json())?;
+    write(log, 0, "task", s.task.to_json())?;
     let state = session::read();
-    write(&mut log, 0, "session", json!(state))?;
+    write(log, 0, "session", json!(state))?;
     if s.session == session::Policy::Enforce {
         let problems = session::problems(&state);
         if !problems.is_empty() {
-            write(&mut log, 0, "refused", json!({"problems": problems}))?;
+            write(log, 0, "refused", json!({"problems": problems}))?;
             return Err(format!(
                 "refusing to start a run that uses Qwen (log: {}):\n  {}",
                 log.path().display(),
@@ -465,7 +504,7 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
     config.protected = s.task.protected.iter().map(PathBuf::from).collect();
     config.require_snapshot = s.require_snapshot;
     config.limits = s.sandbox_limits.clone();
-    let sandbox = Sandbox::start(podman.clone(), config.clone(), &run_id, &mut log)?;
+    let sandbox = Sandbox::start(podman.clone(), config.clone(), run_id, log)?;
 
     let prompt = s.task.prompt();
     let loop_settings = agent_loop::Settings {
@@ -490,14 +529,14 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
         stop_file: s.stop_file.as_deref(),
     };
     let mut toolbox = tools::SandboxTools::new(sandbox, &s.task, s.tool_limits);
-    let end = agent_loop::run(&loop_settings, &mut toolbox, &mut log, progress)?;
+    let end = agent_loop::run(&loop_settings, &mut toolbox, log, progress)?;
     let (sandbox, edit_flags, cpu) = toolbox.into_parts();
 
     // Save the change, then remove the agent's container before anything
     // checks it.
     let mut sandbox = sandbox;
-    let saved = sandbox.diff(&mut log);
-    let removed = sandbox.remove(&mut log);
+    let saved = sandbox.diff(log);
+    let removed = sandbox.remove(log);
     let mut stop = end.stop;
     let (diff, diff_error) = match (saved, removed) {
         (Ok(diff), Ok(())) => (Some(diff), None),
@@ -538,7 +577,7 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
         .unwrap_or_default();
     for flag in &final_flags {
         write(
-            &mut log,
+            log,
             end.steps,
             "gaming_flag",
             json!({"source": "final", "flag": flag}),
@@ -547,7 +586,7 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
     let check = if empty {
         verify::Check::skipped(Verdict::NoDiff)
     } else if let Some(patch) = &patch {
-        verify::run(&podman, &config, &s.task, patch, &run_id, &mut log)?
+        verify::run(&podman, &config, &s.task, patch, run_id, log)?
     } else {
         verify::Check::skipped(Verdict::NotVerified)
     };
@@ -579,7 +618,7 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
         "diff_lines": patch.as_deref().filter(|_| !empty).map(changed_lines),
         "log": log.path(),
     });
-    write(&mut log, end.steps, "result", report.clone())?;
+    write(log, end.steps, "result", report.clone())?;
     let report_path = s.out_dir.join(format!("{run_id}.report.json"));
     let mut text = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
     text.push(b'\n');
@@ -593,7 +632,7 @@ pub fn run(settings: &Settings, progress: &mut dyn Write) -> Result<Outcome, Str
     .flatten()
     .collect();
     let exported = match &s.export {
-        Some(dir) => Some(export(dir, &s.task.id, &run_id, &files)?),
+        Some(dir) => Some(export(dir, &s.task.id, run_id, &files)?),
         None => None,
     };
     Ok(Outcome {
