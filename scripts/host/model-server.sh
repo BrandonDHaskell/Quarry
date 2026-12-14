@@ -73,6 +73,7 @@ check() {
 
   instance=$(running_instance)
   if [ -z "$instance" ]; then
+    if [ -n "$listeners" ]; then fail "port 8000 is open with no model server behind it; stop quarry-vllm-proxy.socket"; fi
     echo "INFO no model server is running; start one and check again to test it"
     return "$fails"
   fi
