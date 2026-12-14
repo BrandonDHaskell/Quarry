@@ -2,7 +2,7 @@
 
 **Goal:** run two, then four, agents at once without letting them affect each other.
 
-**Status:** In progress
+**Status:** Done, December 14, 2026. The maintainer agreed; the results are under "Decisions and notes".
 
 **Needs:** Stage 3 finished.
 
@@ -185,3 +185,26 @@ Qwen doesn't have to fix every bug here. This stage tests whether agents can run
   - **The report:** `started`, `ended`, `wall_seconds`, `agent_seconds` and `check_seconds`; `model_time`, which gives the number of replies, their total and longest time, and their total and longest wait for first data (which includes time queued behind other agents); and the `seed`, the `slot_number` and the `release` (tag and commit, from the `release.txt` that `stage-release.sh` puts beside the binary; `null` for a build that wasn't staged).
   - **The queue:** each job records how long its harness process ran and the lowest `MemAvailable` read while it was going. `status.txt` has a time column, `harness queue results` gives each attempt's time, and each run's closing journal line gives both. `status.json` and the queue's last journal line give the lowest free memory while any agent ran. Memory is read every 2 seconds, so a brief dip can be missed.
   - **The model server's own counters,** from its `/metrics` page, which the proxy serves (checked December 14, 2026). Each run logs them at the start and end of the agent's part as `model_metrics` events. Its report's `model_server` gives the preemptions in between and the cache use at the end; it is `null` for a replay or when the page can't be read, which never stops a run. The queue reads them every 2 seconds, with memory: each job records the preemptions during its run and its fullest cache, and `status.json` and the queue's last journal line give the totals while agents ran. The counters cover the whole server, so with several agents one run's preemptions include the others'. No preemption at all means Qwen never ran out of cache space.
+- **Qwen runs, December 14, 2026 (tag `stage4-qwen-1`):** the test plan's steps 2 to 4 on the two `polyfetch` tasks, with the desktop down and the model server in parallel mode. One agent ran both tasks in turn, two ran them at once, and four ran two attempts at each. All 8 runs ended `verified_success` with no cheating flags.
+- **Merging, December 14, 2026:** a merge commit with one concurrency fix (`86ad1ba`) was the base for two rechecks, run through the service with the desktop down. All four timeout diffs ended `verified_success`: compatible diffs merge. The three other concurrency diffs ended `does_not_apply` (`patch failed: clients/cpp/src/main.cpp:139` and `:140`): conflicts are caught. Each recheck ran twice, with the same results.
+- **Speed, December 14, 2026 (tag `stage4-speed-1`):** the same work, four attempts at each task (8 runs), first with two agents, then with four. All 16 runs ended `verified_success` with no cheating flags.
+
+  | | 2 agents | 4 agents |
+  |---|---|---|
+  | First start to last end | 191 s | 107 s |
+  | Sum of the runs' own times | 375 s | 372 s |
+  | Longest wait for a reply's first data | 0.6 s | 0.3 s |
+  | Lowest free memory | 36.7 GB | 36.0 GB |
+  | Model server preemptions | 0 | 0 |
+  | Fullest cache | 4% | 6% |
+
+  Four agents finished the same work about 1.8 times as fast, and each run took as long as with two: sharing the server didn't slow anyone, since a run spends most of its time building and testing rather than waiting for the model. Runs took 19 to 93 seconds each. **Four agents stay the default.**
+- **What the diffs show:** every concurrency diff removes the `n > 0` condition from the thread cap. Two add more, and one of those also catches the error from starting a thread and stops starting them. If even the first thread fails, no target is fetched and no error is given: its tests pass, but the change hides a failure the task never asked about. Of the timeout diffs, five add a parsing function that also changes how `--concurrency` is read, and one of them refuses a leading `+`. Passing the tests doesn't say how far a fix reaches beyond the bug, which is why `assay` comes next (see the overview).
+- **"Done when" results:**
+  - **Isolation** and **failures stay separate:** `slots_kept_apart` and `failures_stay_apart` pass as `quarry` in every checklist since December 14.
+  - **Memory:** at least 36 GB free throughout, with four agents, against 8 GB required. The model server reported no preemptions, so Qwen never ran out of cache space.
+  - **Right results:** each run's log, diff and report were exported to its own task's folder, under the run ID the queue gave it.
+  - **Stopping:** one command stopped everything with no containers left behind (host checks, December 13).
+  - **Merging:** as above.
+  - **Speed:** recorded for one, two and four agents; four are faster than two.
+
