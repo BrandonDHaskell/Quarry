@@ -508,7 +508,7 @@ mod tests {
     #[test]
     fn a_silent_server_is_a_harness_error() {
         let mut s = setup(vec![Scripted::Silent], 100_000);
-        s.settings.limits.idle_timeout = Duration::from_millis(200);
+        s.settings.limits.first_data_timeout = Duration::from_millis(200);
         let (outcome, events, _) = go(&s);
         assert!(
             matches!(outcome.stop, StopReason::HarnessError(_)),

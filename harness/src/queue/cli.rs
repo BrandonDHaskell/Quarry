@@ -194,7 +194,7 @@ impl Host for RealHost {
     }
 
     fn model_up(&mut self, url: &str) -> bool {
-        crate::inference::Client::new(url, Duration::from_secs(10))
+        crate::inference::Client::new(url, Duration::from_secs(10), Duration::from_secs(10))
             .model(None)
             .is_ok()
     }

@@ -4,6 +4,7 @@ mod agent;
 mod agent_loop;
 mod chat;
 mod events;
+mod http;
 mod inference;
 mod queue;
 mod replay;

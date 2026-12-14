@@ -33,6 +33,11 @@ pub struct Limits {
     #[serde(serialize_with = "seconds")]
     pub max_time: Duration,
     pub reply_tokens: u32,
+    /// Silence allowed before a reply's first data: the request may wait
+    /// behind other agents' requests, then the server reads the prompt.
+    #[serde(serialize_with = "seconds")]
+    pub first_data_timeout: Duration,
+    /// Silence allowed once a reply has started.
     #[serde(serialize_with = "seconds")]
     pub idle_timeout: Duration,
 }
@@ -44,6 +49,7 @@ impl Default for Limits {
             max_tokens: 500_000,
             max_time: Duration::from_secs(15 * 60),
             reply_tokens: 16_384,
+            first_data_timeout: crate::chat::FIRST_DATA_TIMEOUT,
             idle_timeout: crate::chat::IDLE_TIMEOUT,
         }
     }
@@ -216,7 +222,11 @@ pub fn run(
     log: &mut EventLog,
     progress: &mut dyn Write,
 ) -> Result<End, String> {
-    let client = Client::new(settings.url, settings.limits.idle_timeout);
+    let client = Client::new(
+        settings.url,
+        settings.limits.first_data_timeout,
+        settings.limits.idle_timeout,
+    );
     let model: &dyn Model = match settings.replay {
         Some(replay) => replay,
         None => &client,
@@ -358,6 +368,7 @@ impl Run<'_> {
                     "content": reply.content,
                     "tool_calls": reply.tool_calls,
                     "usage": usage,
+                    "timing": reply.timing,
                 }),
             )?;
             let cut_off = reply.finish_reason.as_deref() == Some("length");

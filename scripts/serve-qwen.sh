@@ -8,7 +8,7 @@ set -euo pipefail
 
 PORT=8000
 
-usage() { echo "usage: $0 start [bf16|fp8] [--trial] | stop | logs | status" >&2; exit 2; }
+usage() { echo "usage: $0 start [bf16|fp8] [--trial|--parallel] | stop | logs | status" >&2; exit 2; }
 
 running() {
   systemctl list-units --plain --no-legend --state=active 'quarry-vllm@*.service' | awk '{print $1}'
@@ -39,7 +39,9 @@ start() {
     case $arg in
       bf16 | fp8) precision=$arg ;;
       # Trials: 256K tokens and a small KV cache. Chat: all the context that fits.
-      --trial) suffix=-trial ;;
+      --trial) [[ -z $suffix ]] || usage; suffix=-trial ;;
+      # Stage 4's agents: four requests at once, 256K tokens each.
+      --parallel) [[ -z $suffix ]] || usage; suffix=-parallel ;;
       *) usage ;;
     esac
   done

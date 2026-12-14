@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -59,6 +60,15 @@ pub enum Scripted {
     Silent,
     /// Close the connection without answering.
     Close,
+    /// A chunked reply, as vLLM streams: the headers at once, then nothing
+    /// for `before`, then the chunks `gap` apart, then `[DONE]`.
+    Slow {
+        before: Duration,
+        gap: Duration,
+        chunks: Vec<Value>,
+    },
+    /// The headers and these chunks, then silence with the connection open.
+    Stall(Vec<Value>),
 }
 
 /// Serves `GET /models` and plays back one scripted answer per chat request.
@@ -144,6 +154,29 @@ fn serve(
             Some(Scripted::Status(code, text)) => respond(&mut stream, code, "text/plain", text),
             Some(Scripted::Silent) => held.push(stream),
             Some(Scripted::Close) => drop(stream),
+            Some(Scripted::Slow {
+                before,
+                gap,
+                chunks,
+            }) => {
+                let _ = stream.write_all(CHUNKED_HEAD.as_bytes());
+                thread::sleep(before);
+                for (n, chunk) in chunks.iter().enumerate() {
+                    if n > 0 {
+                        thread::sleep(gap);
+                    }
+                    write_chunk(&mut stream, &format!("data: {chunk}\n\n"));
+                }
+                write_chunk(&mut stream, "data: [DONE]\n\n");
+                let _ = stream.write_all(b"0\r\n\r\n");
+            }
+            Some(Scripted::Stall(chunks)) => {
+                let _ = stream.write_all(CHUNKED_HEAD.as_bytes());
+                for chunk in &chunks {
+                    write_chunk(&mut stream, &format!("data: {chunk}\n\n"));
+                }
+                held.push(stream);
+            }
             None => respond(&mut stream, 500, "text/plain", "the script has ended"),
         }
     }
@@ -179,6 +212,13 @@ fn respond(stream: &mut TcpStream, code: u16, kind: &str, body: &str) {
     );
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(body.as_bytes());
+}
+
+const CHUNKED_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+
+fn write_chunk(stream: &mut TcpStream, text: &str) {
+    let _ = stream.write_all(format!("{:x}\r\n{text}\r\n", text.len()).as_bytes());
+    let _ = stream.flush();
 }
 
 fn sse(chunks: &[Value], done: bool) -> String {
