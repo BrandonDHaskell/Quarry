@@ -66,6 +66,52 @@ pub struct Outcome {
     pub exported: Option<PathBuf>,
 }
 
+/// How long a read of the model server's counters may take.
+const METRICS_TIME: Duration = Duration::from_secs(5);
+
+/// Reads the model server's counters and logs them as a `model_metrics`
+/// event; `None` for a replay or when they can't be read, which never
+/// stops the run.
+fn server_metrics(
+    s: &Settings,
+    log: &mut EventLog,
+    at: &str,
+) -> Result<Option<model::metrics::ServerMetrics>, String> {
+    if s.replay.is_some() {
+        return Ok(None);
+    }
+    let (found, fields) = match model::metrics::read(&s.url, METRICS_TIME) {
+        Ok(m) => (Some(m), json!({"at": at, "metrics": m})),
+        Err(e) => (None, json!({"at": at, "error": e})),
+    };
+    log.write(
+        0,
+        "model_metrics",
+        ledger::events::Tokens::default(),
+        fields,
+    )
+    .map_err(|e| format!("cannot write the log {}: {e}", log.path().display()))?;
+    Ok(found)
+}
+
+/// The report's view of the model server during the agent's part of the
+/// run. Its counters cover the whole server, so with several agents the
+/// preemptions include the others'.
+fn model_server(
+    start: Option<model::metrics::ServerMetrics>,
+    end: Option<model::metrics::ServerMetrics>,
+) -> serde_json::Value {
+    match (start, end) {
+        (Some(a), Some(b)) => json!({
+            // A restarted server counts from zero again.
+            "preemptions_during_run": b.preemptions.saturating_sub(a.preemptions),
+            "kv_cache_usage_end": b.kv_cache_usage,
+            "server_wide": true,
+        }),
+        _ => serde_json::Value::Null,
+    }
+}
+
 /// Runs one task to its end: agent, diff, final check, report.
 ///
 /// # Errors
@@ -184,7 +230,9 @@ fn run_with_log(
         stop_file: s.stop_file.as_deref(),
     };
     let mut toolbox = mason::coding::SandboxTools::new(sandbox, &s.task, s.tool_limits);
+    let server_start = server_metrics(s, log, "start")?;
     let end = agent_loop::run(&loop_settings, &mut toolbox, log, progress)?;
+    let server_end = server_metrics(s, log, "end")?;
     let agent_seconds = clock.elapsed().as_secs_f64();
     let (sandbox, edit_flags, cpu) = toolbox.into_parts();
 
@@ -270,6 +318,7 @@ fn run_with_log(
         "steps": end.steps,
         "tokens": end.tokens,
         "model_time": end.model_time,
+        "model_server": model_server(server_start, server_end),
         "started": ledger::events::utc(started),
         "ended": ledger::events::utc(SystemTime::now()),
         "wall_seconds": clock.elapsed().as_secs_f64(),

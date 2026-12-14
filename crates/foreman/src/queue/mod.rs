@@ -84,6 +84,8 @@ pub trait Host {
     fn run_memory(&mut self, run: &str) -> u64;
     /// Whether the model server answers.
     fn model_up(&mut self, url: &str) -> bool;
+    /// The model server's own counters, or `None` if they can't be read.
+    fn model_metrics(&mut self, url: &str) -> Option<model::metrics::ServerMetrics>;
     /// Removes the containers of runs whose process ended.
     fn clean(&mut self) -> Result<usize, String>;
 }
@@ -122,6 +124,10 @@ struct Running {
     killed: bool,
     started: Instant,
     lowest_mem: Option<u64>,
+    /// The server's preemption count when the run started, and when last read.
+    preemptions_start: Option<u64>,
+    preemptions_last: Option<u64>,
+    peak_kv: Option<f64>,
 }
 
 pub struct Queue<'a> {
@@ -135,6 +141,9 @@ pub struct Queue<'a> {
     started_at: SystemTime,
     /// The lowest `MemAvailable` read while any agent was running.
     lowest_mem: Option<u64>,
+    /// The model server while agents ran: its preemption count when first
+    /// and last read, and the fullest its cache was.
+    server: ServerSeen,
     _lock: File,
 }
 
@@ -182,6 +191,7 @@ impl<'a> Queue<'a> {
             errors_in_a_row: 0,
             started_at: SystemTime::now(),
             lowest_mem: None,
+            server: ServerSeen::default(),
             _lock: lock,
         };
         match queue.host.clean() {
@@ -252,6 +262,40 @@ impl<'a> Queue<'a> {
                 state::gigabytes(bytes)
             );
             self.say(&text);
+        }
+        if let Some(peak) = self.server.peak_kv {
+            let text = format!(
+                "model server while agents ran: {} preemption(s), cache at most {}% full",
+                self.server.preemptions(),
+                percent(peak)
+            );
+            self.say(&text);
+        }
+    }
+
+    /// Reads the model server's counters, for the queue and each run going.
+    fn note_server(&mut self) {
+        if self.running.is_empty() {
+            return;
+        }
+        let Some(m) = self.host.model_metrics(&self.o.url) else {
+            return;
+        };
+        self.server.first.get_or_insert(m.preemptions);
+        self.server.last = Some(m.preemptions);
+        self.server.peak_kv = Some(
+            self.server
+                .peak_kv
+                .map_or(m.kv_cache_usage, |p| p.max(m.kv_cache_usage)),
+        );
+        for running in self.running.values_mut() {
+            running.preemptions_start.get_or_insert(m.preemptions);
+            running.preemptions_last = Some(m.preemptions);
+            running.peak_kv = Some(
+                running
+                    .peak_kv
+                    .map_or(m.kv_cache_usage, |p| p.max(m.kv_cache_usage)),
+            );
         }
     }
 
@@ -396,10 +440,22 @@ impl<'a> Queue<'a> {
                 self.halt.get_or_insert(Halt::ModelDown);
             }
             let clean = stop_reason.is_none();
-            let memory = running
-                .lowest_mem
-                .map(|b| format!(" (lowest free memory {})", state::gigabytes(b)))
-                .unwrap_or_default();
+            let mut notes = Vec::new();
+            if let Some(b) = running.lowest_mem {
+                notes.push(format!("lowest free memory {}", state::gigabytes(b)));
+            }
+            if let (Some(last), Some(start)) = (running.preemptions_last, running.preemptions_start)
+            {
+                notes.push(format!(
+                    "{} server preemption(s)",
+                    last.saturating_sub(start)
+                ));
+            }
+            let memory = if notes.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", notes.join(", "))
+            };
             let line = format!(
                 "{name}: run {} in slot {} ended after {}: {new_status:?} {}{memory}",
                 running.run,
@@ -433,6 +489,13 @@ impl<'a> Queue<'a> {
             job.ended = Some(now);
             job.seconds = Some(running.started.elapsed().as_secs());
             job.lowest_mem_available_bytes = running.lowest_mem;
+            job.model_server = running.peak_kv.map(|peak| state::ServerDuringRun {
+                preemptions: running
+                    .preemptions_last
+                    .zip(running.preemptions_start)
+                    .map_or(0, |(last, start)| last.saturating_sub(start)),
+                peak_kv_cache_percent: percent(peak),
+            });
             job.status = new_status;
             job.stop_reason = stop_reason;
             job.verdict = verdict;
@@ -701,6 +764,9 @@ impl<'a> Queue<'a> {
                 killed: false,
                 started: Instant::now(),
                 lowest_mem: None,
+                preemptions_start: None,
+                preemptions_last: None,
+                peak_kv: None,
             },
         );
         Ok(())
@@ -712,6 +778,7 @@ impl<'a> Queue<'a> {
         if let Some(bytes) = available {
             self.note_memory(bytes);
         }
+        self.note_server();
         let status = json!({
             "updated": ledger::events::utc(SystemTime::now()),
             "agents_at_once": self.o.jobs,
@@ -719,6 +786,11 @@ impl<'a> Queue<'a> {
             "halted": self.halt.as_ref().map(Halt::text),
             "mem_available_bytes": available,
             "lowest_mem_available_bytes": self.lowest_mem,
+            "model_server": self.server.peak_kv.map(|peak| json!({
+                "preemptions": self.server.preemptions(),
+                "peak_kv_cache_percent": percent(peak),
+                "server_wide": true,
+            })),
             "tasks": self.jobs,
         });
         let mut text = serde_json::to_vec_pretty(&status).map_err(|e| e.to_string())?;
@@ -735,6 +807,33 @@ impl<'a> Queue<'a> {
 /// process forked elsewhere in this process at the moment the program file
 /// was written can hold it open for writing until that process execs. The
 /// tests write their stand-in harness just before running it.
+/// What the queue saw of the model server while agents ran.
+#[derive(Default)]
+struct ServerSeen {
+    first: Option<u64>,
+    last: Option<u64>,
+    peak_kv: Option<f64>,
+}
+
+impl ServerSeen {
+    fn preemptions(&self) -> u64 {
+        self.last
+            .zip(self.first)
+            .map_or(0, |(last, first)| last.saturating_sub(first))
+    }
+}
+
+/// Cache use, 0 to 1, as a whole percentage rounded up, so any use shows.
+fn percent(usage: f64) -> u32 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 0..=100 first"
+    )]
+    let p = (usage.clamp(0.0, 1.0) * 100.0).ceil() as u32;
+    p
+}
+
 /// The last `max` bytes of a file, from its first whole line, or `None` if
 /// it can't be read.
 fn tail(path: &Path, max: u64) -> Option<String> {

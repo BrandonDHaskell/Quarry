@@ -6,6 +6,7 @@
 pub mod chat;
 mod http;
 pub mod inference;
+pub mod metrics;
 pub mod replay;
 
 use std::time::Duration;
