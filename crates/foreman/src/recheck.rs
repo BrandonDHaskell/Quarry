@@ -210,6 +210,8 @@ fn one(
         "diff": copy,
         "diff_bytes": patch.len(),
         "diff_lines": lines,
+        "diff_sha256": assay::measure::sha256(patch),
+        "scope": assay::scope::of(&String::from_utf8_lossy(patch), s.task.scope.as_ref()),
         "log": log.path(),
     });
     write(&mut log, "result", report.clone())?;

@@ -488,6 +488,8 @@ impl<'a> Queue<'a> {
                 job.claim = d.claim;
                 job.checked = d.checked;
                 job.behaviour = d.behaviour;
+                job.beyond_task = d.beyond_task;
+                job.diff_sha256 = d.diff_sha256;
             }
             job.ended = Some(now);
             job.seconds = Some(running.started.elapsed().as_secs());
@@ -691,11 +693,16 @@ impl<'a> Queue<'a> {
             &task.source,
         )?;
         if let Some(prepare) = &self.o.prepare {
-            let out = Command::new(prepare)
+            let mut command = Command::new(prepare);
+            command
                 .arg(dir)
                 .arg(number.to_string())
                 .stdin(Stdio::null())
-                .output()
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            // Started like the harness, so a briefly busy file is retried.
+            let out = spawn(&mut command)
+                .and_then(std::process::Child::wait_with_output)
                 .map_err(|e| format!("cannot run {}: {e}", prepare.display()))?;
             if !out.status.success() {
                 return Err(format!(
@@ -876,6 +883,8 @@ struct ReportDetails {
     claim: Option<String>,
     checked: Option<bool>,
     behaviour: Option<state::Behaviour>,
+    beyond_task: Option<Vec<String>>,
+    diff_sha256: Option<String>,
 }
 
 impl ReportDetails {
@@ -914,6 +923,27 @@ impl ReportDetails {
                         })
                         .unwrap_or_default(),
                 }),
+            beyond_task: r["scope"]["beyond_task"].as_object().map(|b| {
+                let names = |key: &str, suffix: &str| -> Vec<String> {
+                    b.get(key)
+                        .and_then(Value::as_array)
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(Value::as_str)
+                                .take(20)
+                                .map(|n| format!("{}{suffix}", state::short(n)))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let mut all = names("functions", "()");
+                all.extend(names("flags", ""));
+                all
+            }),
+            diff_sha256: r["diff_sha256"]
+                .as_str()
+                .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_owned),
         }
     }
 }

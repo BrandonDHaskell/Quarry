@@ -75,6 +75,13 @@ pub struct Job {
     /// From the report: the behaviour tests, if the task has them.
     #[serde(default)]
     pub behaviour: Option<Behaviour>,
+    /// From the report: the functions (written `name()`) and flags the diff
+    /// touched beyond the task's scope, if the task has one.
+    #[serde(default)]
+    pub beyond_task: Option<Vec<String>>,
+    /// From the report: the diff's SHA-256.
+    #[serde(default)]
+    pub diff_sha256: Option<String>,
 }
 
 /// The behaviour tests' results, which never change the verdict.
@@ -139,6 +146,8 @@ impl Job {
             claim: None,
             checked: None,
             behaviour: None,
+            beyond_task: None,
+            diff_sha256: None,
         }
     }
 
@@ -158,6 +167,8 @@ impl Job {
         self.claim = None;
         self.checked = None;
         self.behaviour = None;
+        self.beyond_task = None;
+        self.diff_sha256 = None;
     }
 
     /// Whether it passed the final check and the cheating scan raised no

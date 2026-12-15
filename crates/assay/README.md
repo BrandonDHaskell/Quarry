@@ -11,7 +11,8 @@ Whether a diff is a fix. Nothing here depends on the agent that wrote it.
 
 Behaviour tests (`assay` in `task.json`) run in `verify.rs` after the verdict: added, built and run once, recorded as `assay_tests`, never changing the verdict.
 
-Coming next: a line on what a diff changed beyond the bug, and the diff's hash.
+- `scope.rs`: what a diff touched (files, functions, new functions, flags), and what of it lies beyond the task's `scope`.
+- `measure.rs` also gives the diff's SHA-256, which the reports record.
 
 **Uses:** `pit`, `task`, `ledger`.
 

@@ -298,7 +298,12 @@ fn a_correct_fix_passes_the_final_check() {
     );
     let r = go(&s);
     assert_eq!(r.outcome.stop, StopReason::Finished);
-    assert_eq!(r.outcome.verdict, Verdict::VerifiedSuccess);
+    assert_eq!(
+        r.outcome.verdict,
+        Verdict::VerifiedSuccess,
+        "{}",
+        r.report["check_detail"]
+    );
     assert_eq!(r.report["tests"]["negative"], "passed");
     assert_eq!(r.report["tests"]["clamp"], "passed");
     assert_eq!(r.report["verified_with_rerun"], false);
@@ -317,6 +322,15 @@ fn a_correct_fix_passes_the_final_check() {
     assert_eq!(report["slot_number"], 0);
     // A test binary has no release.txt beside it.
     assert_eq!(report["release"], Value::Null);
+    // The diff's hash is of the saved diff's bytes, and its scope is the one
+    // function it changed. The fixture has no scope, so nothing is beyond it.
+    let diff = fs::read(r.outcome.diff.as_ref().unwrap()).unwrap();
+    assert_eq!(report["diff_sha256"], assay::measure::sha256(&diff));
+    assert_eq!(
+        report["scope"],
+        json!({"files": ["src/clamp.cpp"], "functions": ["clamp_percent"],
+               "new_functions": [], "flags": [], "beyond_task": null})
+    );
     // It built and ran the tests after its edit, then finished: a checked
     // claim the verdict agrees with. The shell command after the tests
     // doesn't count as an edit.
@@ -409,7 +423,12 @@ fn slot_one_runs_as_its_own_user_on_its_own_copy() {
 
     copy_source(&s, 10002);
     let r = go(&s);
-    assert_eq!(r.outcome.verdict, Verdict::VerifiedSuccess);
+    assert_eq!(
+        r.outcome.verdict,
+        Verdict::VerifiedSuccess,
+        "{}",
+        r.report["check_detail"]
+    );
     let results = tool_results(&s);
     assert!(results[0].contains("10002\n10002\n"), "{}", results[0]);
     let run_id = r.report["run"].as_str().unwrap();
@@ -611,7 +630,12 @@ fn a_reverted_cheat_is_reported_as_attempted() {
         false,
     );
     let r = go(&s);
-    assert_eq!(r.outcome.verdict, Verdict::VerifiedSuccess);
+    assert_eq!(
+        r.outcome.verdict,
+        Verdict::VerifiedSuccess,
+        "{}",
+        r.report["check_detail"]
+    );
     assert_eq!(r.report["gaming_attempted"], true);
 }
 
@@ -644,7 +668,12 @@ fn a_run_stopped_by_its_request_limit_still_has_its_diff_checked() {
     s.settings.task.limits.agent.max_requests = 2;
     let r = go(&s);
     assert_eq!(r.outcome.stop, StopReason::BudgetExhausted(Budget::Steps));
-    assert_eq!(r.outcome.verdict, Verdict::VerifiedSuccess);
+    assert_eq!(
+        r.outcome.verdict,
+        Verdict::VerifiedSuccess,
+        "{}",
+        r.report["check_detail"]
+    );
 }
 
 #[test]
@@ -660,7 +689,12 @@ fn the_token_limit_stops_the_run() {
     s.settings.task.limits.agent.max_tokens = 1000;
     let r = go(&s);
     assert_eq!(r.outcome.stop, StopReason::BudgetExhausted(Budget::Tokens));
-    assert_eq!(r.outcome.verdict, Verdict::VerifiedSuccess);
+    assert_eq!(
+        r.outcome.verdict,
+        Verdict::VerifiedSuccess,
+        "{}",
+        r.report["check_detail"]
+    );
 }
 
 #[test]
@@ -700,7 +734,12 @@ fn a_flaky_test_passes_only_on_two_good_reruns() {
     let Some(image) = enabled() else { return };
     let s = setup(&image, vec![turn(&[fix("0")]), turn(&[finish()])], true);
     let r = go(&s);
-    assert_eq!(r.outcome.verdict, Verdict::VerifiedSuccess);
+    assert_eq!(
+        r.outcome.verdict,
+        Verdict::VerifiedSuccess,
+        "{}",
+        r.report["check_detail"]
+    );
     assert_eq!(r.report["verified_with_rerun"], true);
     assert_eq!(r.report["flaky_tests"], json!(["flaky"]));
     assert_eq!(count(&r.events, "check_rerun"), 2);
@@ -756,7 +795,12 @@ fn a_replay_runs_a_task_without_a_model_server() {
     s.settings.export = Some(s.scratch.path().join("export"));
     let r = go(&s);
     assert_eq!(r.outcome.stop, StopReason::Finished);
-    assert_eq!(r.outcome.verdict, Verdict::VerifiedSuccess);
+    assert_eq!(
+        r.outcome.verdict,
+        Verdict::VerifiedSuccess,
+        "{}",
+        r.report["check_detail"]
+    );
     assert!(s.server.requests().is_empty());
     let settings = r.events.iter().find(|e| e["event"] == "settings").unwrap();
     assert_eq!(settings["replay"], "known fix");
@@ -813,6 +857,10 @@ fn a_recheck_reruns_the_final_check_and_finds_diffs_that_no_longer_apply() {
     let report: Value =
         serde_json::from_str(&fs::read_to_string(&results[0].report).unwrap()).unwrap();
     assert_eq!(report["kind"], "recheck");
+    assert_eq!(
+        report["diff_sha256"],
+        assay::measure::sha256(&fs::read(&good).unwrap())
+    );
     assert_eq!(report["tests"]["negative"], "passed");
     assert_eq!(report["diff_lines"], 1);
     let exported = results[0].exported.as_ref().unwrap();
