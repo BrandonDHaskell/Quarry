@@ -51,7 +51,19 @@ Nobody logs in as `quarry`. Two system services run its work, with the runbook's
 
 `sudo systemctl stop quarry-task@NAME` stops a run; the service then runs `quarry sandbox clean`, and `sudo scripts/bedrock/task-service.sh containers` should list nothing. `uninstall` removes the units; the release and `quarry`'s files stay.
 
-A task folder holds `task.json`, `source` (an intake repo and commit), `hidden/`, and for checks `replay.json`, scripted replies that need no model. `run-task.sh` refreshes `quarry`'s mirror, makes the snapshot, loads the image if needed and runs the harness.
+A task folder holds `task.json`, `source` (an intake repo and commit, or a prepared build and its SHA-256), `hidden/`, and for checks `replay.json`, scripted replies that need no model. `run-task.sh` refreshes `quarry`'s mirror, makes the snapshot, loads the images if needed and runs the harness.
+
+## Stage 5: a prepared build
+
+LibreOffice takes too long to build for every run, so its tasks start from a finished build. `stage-release.sh` needs its image, `localhost/quarry-libreoffice:1`, as well as `polyfetch`'s.
+
+| Order | Command |
+|---|---|
+| 1 | `scripts/foreman/stage-prepared.sh FOLDER libreoffice COMMIT`, as yourself. It refuses a folder with Git history, and prints the two values a task needs |
+| 2 | Put them in the task folder's `source` file and in its `task.json` |
+| 3 | `sudo systemctl start quarry-verify`. It makes each slot's copy, and fails if a build there compiles anything |
+
+`snapshot.sh` unpacks the archive only if its SHA-256 matches, and names the snapshot after it.
 
 ## Stage 4: the task queue
 

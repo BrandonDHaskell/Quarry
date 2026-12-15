@@ -1,7 +1,7 @@
 #!/bin/bash
 # Gets one staged task ready to run in a slot, as quarry: refreshes quarry's
 # mirror of the task's intake repo, makes the read-only snapshot of its
-# commit (and the slot's own copy for slots 1 to 3), and loads the sandbox
+# commit, or of the task's prepared build (and the slot's own copy for slots 1 to 3), and loads the sandbox
 # images quarry doesn't have. Called by run-task.sh and by the queue.
 #
 #   prepare-task.sh TASK_DIR SLOT
@@ -31,43 +31,40 @@ esac
 
 read -r repo commit <"$task_dir/source"
 case $repo in
+  "$intake"/prepared/*.tar) ;;
   "$intake"/*.git) ;;
-  *) die "the source repo must be an intake repo, not $repo" ;;
+  *) die "the source must be an intake repo or a prepared build, not $repo" ;;
 esac
 case $(basename "$repo") in
   quarry*) die "Quarry is never a target of its own agents" ;;
 esac
 
-# The intake repo belongs to the maintainer, so Git refuses to serve it unless
-# told it's safe; the setting must reach the process that serves it.
-mirror=$HOME/mirrors/$(basename "$repo")
-upload_pack="git -c safe.directory=$repo upload-pack"
-if [ -d "$mirror" ]; then
-  step="fetching $repo into $mirror"
-  git -C "$mirror" fetch --quiet --prune --upload-pack "$upload_pack"
+if [[ $repo == *.tar ]]; then
+  source=$repo
 else
-  step="cloning $repo into $mirror"
-  mkdir -p "$(dirname "$mirror")"
-  git clone --quiet --mirror --upload-pack "$upload_pack" "file://$repo" "$mirror"
+  # The intake repo belongs to the maintainer, so Git refuses to serve it
+  # unless told it's safe; the setting must reach the process that serves it.
+  source=$HOME/mirrors/$(basename "$repo")
+  upload_pack="git -c safe.directory=$repo upload-pack"
+  if [ -d "$source" ]; then
+    step="fetching $repo into $source"
+    git -C "$source" fetch --quiet --prune --upload-pack "$upload_pack"
+  else
+    step="cloning $repo into $source"
+    mkdir -p "$(dirname "$source")"
+    git clone --quiet --mirror --upload-pack "$upload_pack" "file://$repo" "$source"
+  fi
+  say "mirror $source is up to date"
 fi
-say "mirror $mirror is up to date"
 step="making the snapshot of $commit"
-snap=$("$here/snapshot.sh" "$mirror" "$commit" "$qdata")
+snap=$("$here/snapshot.sh" "$source" "$commit" "$qdata")
 grep -qF "\"$snap\"" "$task_dir/task.json" || die "task.json's source must be $snap"
 if [ "$slot" != 0 ]; then
   # The harness finds this copy itself, from the source and the slot.
   step="making slot $slot's copy of $snap"
-  "$here/snapshot.sh" "$mirror" "$commit" "$qdata" "$((10001 + slot))" >/dev/null
+  "$here/snapshot.sh" "$source" "$commit" "$qdata" "$((10001 + slot))" >/dev/null
 fi
 
-for id_file in "$here"/images/*.id; do
-  image=$(basename "$id_file" .id)
-  step="checking image $image"
-  want=$(cat "$id_file")
-  if ! podman image exists "$want"; then
-    step="loading image $image"
-    "$here/load-image.sh" "$image"
-    say "loaded image $image ($want)"
-  fi
-done
+step="loading the release's images"
+"$here/load-image.sh" --missing >&2
 say "$(basename "$task_dir") is ready for slot $slot"

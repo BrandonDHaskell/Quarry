@@ -1,8 +1,9 @@
 #!/bin/bash
-# Turns a Git commit into a read-only btrfs snapshot for the sandbox, without
-# its history. Run as quarry: run-task.sh calls it from the task service.
+# Turns a Git commit, or a prepared build's archive, into a read-only btrfs
+# snapshot for the sandbox, without Git history. Run as quarry: run-task.sh calls it from the task service.
 #
 #   snapshot.sh REPO COMMIT QDATA [UID]   make QDATA/snap/<commit ID>, print its path
+#   snapshot.sh ARCHIVE SHA256 QDATA [UID]  the same, as QDATA/snap/<SHA256>
 #   snapshot.sh --delete SNAPSHOT         remove one
 #
 # UID is the agent's user in the container, 10001 (slot 0, the default) to
@@ -12,7 +13,9 @@
 # original's data.
 #
 # REPO is a Git repository quarry can read, such as its mirror of an intake
-# repo. The files belong to the agent's sub-UID (10001 in the container), and
+# repo. ARCHIVE is a .tar file from stage-prepared.sh: a source with its
+# finished build. It must match SHA256. File times are kept exactly, or make
+# would build it all again. The files belong to the agent's sub-UID (10001 in the container), and
 # the snapshot is read-only, so not even an escaped agent can change it.
 # Deleting needs the user_subvol_rm_allowed mount option. A build folder left
 # by a failed attempt is deleted and made again.
@@ -49,8 +52,16 @@ case $uid in
   *) die "UID must be 10001 to 10004, not $uid" ;;
 esac
 
-gitdir=$(git -C "$repo" rev-parse --absolute-git-dir)
-sha=$(git --git-dir="$gitdir" rev-parse --verify --end-of-options "$commit^{commit}")
+case $repo in
+  *.tar)
+    [ -f "$repo" ] || die "no archive $repo"
+    [[ $commit =~ ^[0-9a-f]{64}$ ]] || die "an archive needs its full SHA-256, not $commit"
+    gitdir=
+    sha=$commit ;;
+  *)
+    gitdir=$(git -C "$repo" rev-parse --absolute-git-dir)
+    sha=$(git --git-dir="$gitdir" rev-parse --verify --end-of-options "$commit^{commit}") ;;
+esac
 if [ "$uid" != 10001 ]; then
   # The slot's copy comes from slot 0's snapshot, made first if needed.
   base=$("$0" "$repo" "$sha" "$qdata")
@@ -102,18 +113,29 @@ if [ -e "$build" ]; then
   as_owner btrfs subvolume delete "$build" >/dev/null
 fi
 
+if [ -z "$gitdir" ]; then
+  # Checked before anything is unpacked. quarry can't change the intake folder.
+  got=$(sha256sum <"$repo" | cut -d' ' -f1)
+  [ "$got" = "$sha" ] || die "$repo has SHA-256 $got, not $sha"
+fi
 btrfs subvolume create "$build" >/dev/null
-# Check out through a temporary index rather than git archive, which would
-# drop files marked export-ignore. Links and modes are kept.
-index=$(mktemp)
-trap 'rm -f "$index"' EXIT
-GIT_INDEX_FILE=$index git --git-dir="$gitdir" read-tree "$sha"
-GIT_INDEX_FILE=$index git --git-dir="$gitdir" --work-tree="$build" checkout-index --all
+if [ -z "$gitdir" ]; then
+  from=$repo
+  tar --extract --file "$repo" --directory "$build" --no-same-owner
+else
+  from="commit $sha"
+  # Check out through a temporary index rather than git archive, which would
+  # drop files marked export-ignore. Links and modes are kept.
+  index=$(mktemp)
+  trap 'rm -f "$index"' EXIT
+  GIT_INDEX_FILE=$index git --git-dir="$gitdir" read-tree "$sha"
+  GIT_INDEX_FILE=$index git --git-dir="$gitdir" --work-tree="$build" checkout-index --all
+fi
 chmod 755 "$build"
 as_owner chown -R 10001:10001 "$build"
 as_owner btrfs subvolume snapshot -r "$build" "$snap" >/dev/null
 as_owner btrfs subvolume delete "$build" >/dev/null
 
 [ "$(btrfs property get -ts "$snap" ro 2>/dev/null)" = ro=true ] || die "$snap isn't read-only"
-note "made $snap from commit $sha"
+note "made $snap from $from"
 echo "$snap"

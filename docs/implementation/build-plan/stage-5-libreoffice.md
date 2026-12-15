@@ -230,4 +230,8 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - The limits stay at the starting values, and both tasks use them. No test needed a display.
   - The spare was fixed 1,613 commits after the prepared version, but the two files its fix changes are the same in both.
 - **Qwen's instructions for both bugs** were checked and approved by the maintainer on December 15, 2026. They give the symptom and the module, not the file, fix or test.
+- **Copying the build to `quarry`, December 15, 2026:**
+  - `stage-prepared.sh` packs the source and its finished build into one 5.6 GB archive. The snapshot is named after the archive's SHA-256, not the commit, so a plain checkout of the same commit can't be mistaken for it.
+  - Checked under the maintainer's account, with a stand-in for `btrfs`: all 311,724 files and folders kept their exact times, and a full `make` on the unpacked copy built nothing and left an empty diff. Packing took 8 s and unpacking 10 s.
+  - The checklist now repeats that `make` in each slot's copy as `quarry`, and runs every container check on both images. Here, all of them passed on LibreOffice's image except the full-disk check, which needs `quarry`'s disk quotas.
 - **Still to measure:** the "does nothing" rebuild check in a slot's copy, as `quarry`.

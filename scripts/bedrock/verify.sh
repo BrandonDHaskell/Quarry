@@ -16,6 +16,8 @@ qdata=${1:?usage: verify.sh QDATA}
 here=$(dirname "$(readlink -f "$0")")
 quarry=$here/quarry
 image=localhost/quarry-polyfetch:1
+lo_image=localhost/quarry-libreoffice:1
+lo_build=/home/quarry-intake/prepared/libreoffice
 operator=$(stat -c %U /home/quarry-intake)
 mirror=$HOME/mirrors/polyfetch.git
 slot0=$qdata/upper/0
@@ -57,9 +59,14 @@ dropped() { # NAME HOST/PORT [RUNNER...]
   if [ "$code" = 124 ]; then row "$name" PASS "$target dropped"; else row "$name" FAIL "$target: exit $code (not dropped)"; fi
 }
 
+loaded=$("$here/load-image.sh" --missing 2>&1)
+loaded_code=$?
 say "Quarry Stage 2 verification, $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 say "kernel $(uname -r); $(podman --version); image $(podman image inspect --format '{{.Id}}' "$image" 2>&1)"
 say ""
+
+if [ "$loaded_code" = 0 ]; then row images PASS "quarry has every image in the release"
+else row images FAIL "$(echo "$loaded" | tail -n 1)"; fi
 
 # Runbook checklist, as quarry
 if [ "$(id -un)" = quarry ]; then row account PASS "running as quarry"; else row account FAIL "running as $(id -un)"; fi
@@ -137,13 +144,49 @@ say ""
 
 # Harness container checks, including the full-disk check on the 1G slot.
 # Each line appears as its check ends; the whole run takes about a minute.
-say "quarry sandbox check:"
-checks=$(mktemp)
-"$quarry" sandbox check --image "$image" --disk-slot "$disk_test" 2>&1 | tee -a "$report" "$checks"
-if grep -q '^[a-z_]*: FAIL' "$checks" || ! grep -q '^unsafe_settings_refused: PASS' "$checks"; then
-  fails=$((fails + 1))
+for each in "$image" "$lo_image"; do
+  say "quarry sandbox check, $each:"
+  checks=$(mktemp)
+  "$quarry" sandbox check --image "$each" --disk-slot "$disk_test" 2>&1 | tee -a "$report" "$checks"
+  if grep -q '^[a-z_]*: FAIL' "$checks" || ! grep -q '^unsafe_settings_refused: PASS' "$checks"; then
+    fails=$((fails + 1))
+  fi
+  rm -f "$checks"
+  say ""
+done
+
+# LibreOffice's prepared build (Stage 5). In each slot's copy, a full make
+# must build nothing: only LibreOffice's own top-level steps, which always
+# run, may appear. Anything else means the copy changed file times, and every
+# agent would start with a long rebuild.
+if [ -f "$lo_build.tar" ]; then
+  lo_id=$(cat "$lo_build.id")
+  for number in 0 1 2 3; do
+    check=libreoffice_slot_$number
+    log=$(mktemp)
+    if ! "$here/snapshot.sh" "$lo_build.tar" "$lo_id" "$qdata" "$((10001 + number))" >/dev/null 2>"$log"; then
+      row "$check" FAIL "no source copy: $(tail -n 2 "$log" | tr '\n' ' ')"
+      rm -f "$log"
+      continue
+    fi
+    "$quarry" sandbox run --image "$lo_image" --source "$qdata/snap/$lo_id" \
+      --slot "$qdata/upper/$number" --slot-number "$number" --build --minutes 60 \
+      --memory-mb 16384 --cpus 8 --exclude 'workdir/**' --exclude 'instdir/**' \
+      --exclude 'external/tarballs/**' -- make DO_FETCH_TARBALLS= >"$log" 2>&1
+    code=$?
+    steps=$(grep -c '^\[build ' "$log")
+    built=$(grep '^\[build ' "$log" | grep -cvE 'instsetoo_native|top level modules|^\[build MOD\] libreoffice$')
+    if [ "$code" = 0 ] && [ "$steps" -gt 0 ] && [ "$built" = 0 ] && grep -q '(0 files)' "$log" &&
+      ! grep -q '^exit: .*output cut' "$log"; then
+      row "$check" PASS "a full make built nothing; empty diff"
+    else
+      row "$check" FAIL "exit $code, $built steps built: $(tail -n 3 "$log" | tr '\n' ' ')"
+    fi
+    rm -f "$log"
+  done
+else
+  row libreoffice SKIP "no prepared build staged"
 fi
-rm -f "$checks"
 say ""
 
 if [ -z "$snap" ]; then

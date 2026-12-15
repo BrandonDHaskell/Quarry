@@ -1,5 +1,5 @@
 #!/bin/bash
-# Puts a tagged build of Quarry, its scripts, the sandbox image and the
+# Puts a tagged build of Quarry, its scripts, the sandbox images and the
 # polyfetch intake repo in the intake folder, which quarry can read but not
 # change. Run as the maintainer, from the Quarry repo.
 #
@@ -7,7 +7,7 @@
 #
 # Builds Quarry from TAG in a clean Git worktree (so local changes never
 # reach quarry), then replaces /home/quarry-intake/release with the binary and
-# the scripts from that tag, the image archive and its ID, and release.txt
+# the scripts from that tag, each sandbox image's archive and ID, and release.txt
 # naming the tag and commit. It
 # also pushes POLYFETCH_REPO's HEAD to a new intake repo,
 # /home/quarry-intake/polyfetch.git.
@@ -16,8 +16,7 @@ set -euo pipefail
 tag=${1:?usage: stage-release.sh TAG POLYFETCH_REPO}
 polyfetch=${2:?usage: stage-release.sh TAG POLYFETCH_REPO}
 cargo=${CARGO:-$HOME/.cargo/bin/cargo}
-image=localhost/quarry-polyfetch:1
-name=quarry-polyfetch-1
+images=(quarry-polyfetch:1 quarry-libreoffice:1)
 intake=/home/quarry-intake
 dest=$intake/release
 cd "$(git rev-parse --show-toplevel)"
@@ -48,9 +47,12 @@ for script in foreman/{run-task,run-queue,prepare-task,lock,after-run}.sh \
   pit/{snapshot,load-image,podman-fresh}.sh bedrock/verify.sh; do
   install -m 0750 "$work/src/scripts/$script" "$dest/$(basename "$script")"
 done
-podman save --quiet --format oci-archive --output "$dest/images/$name.tar" "$image"
-podman image inspect --format '{{.Id}}' "$image" >"$dest/images/$name.id"
-chmod 0640 "$dest/images/$name.tar" "$dest/images/$name.id"
+for image in "${images[@]}"; do
+  name=${image/:/-}
+  podman save --quiet --format oci-archive --output "$dest/images/$name.tar" "localhost/$image"
+  podman image inspect --format '{{.Id}}' "localhost/$image" >"$dest/images/$name.id"
+  chmod 0640 "$dest/images/$name.tar" "$dest/images/$name.id"
+done
 {
   echo "tag $tag"
   echo "commit $commit"
