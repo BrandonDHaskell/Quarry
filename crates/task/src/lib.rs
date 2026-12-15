@@ -27,12 +27,23 @@ struct TaskFile {
     image: String,
     statement: String,
     build: Vec<Vec<String>>,
-    test_dir: String,
+    #[serde(default)]
+    build_system: BuildSystem,
+    /// CMake only: the build folder CTest runs in.
+    test_dir: Option<String>,
+    /// gbuild only: the test programs, `tools_test` for `CppunitTest_tools_test`.
+    #[serde(default)]
+    test_programs: Vec<String>,
+    /// Globs the build writes to, left out of the diff.
+    #[serde(default)]
+    build_output: Vec<String>,
     expected_tests: Vec<String>,
     #[serde(default)]
     protected: Vec<String>,
     #[serde(default)]
     limits: LimitOverrides,
+    #[serde(default)]
+    sandbox: SandboxFile,
     hidden: Option<HiddenFile>,
     /// Behaviour tests: never shown to the agent, run after the verdict.
     assay: Option<HiddenFile>,
@@ -49,6 +60,47 @@ struct LimitOverrides {
     max_tokens: Option<u64>,
     max_minutes: Option<u64>,
     cpu_minutes: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BuildSystem {
+    #[default]
+    Cmake,
+    Gbuild,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SandboxFile {
+    memory_gb: Option<u64>,
+    cpus: Option<u32>,
+    build_minutes: Option<u64>,
+}
+
+/// The most a task may ask of the sandbox.
+const MAX_MEMORY_GB: u64 = 32;
+const MAX_CPUS: u32 = 16;
+const MAX_BUILD_MINUTES: u64 = 240;
+
+/// How a task's tests are run and their results read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tests {
+    /// CTest, in the build folder `dir`.
+    Ctest { dir: String },
+    /// LibreOffice's build system: each program is run by the target
+    /// `CppunitTest_PROGRAM`. Tests are named `Class::method`.
+    Gbuild { programs: Vec<String> },
+}
+
+/// What a task asks of the sandbox; `None` keeps the sandbox's own limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Resources {
+    /// Bytes.
+    pub memory: Option<u64>,
+    pub cpus: Option<u32>,
+    /// One build or test command.
+    pub build_time: Option<Duration>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,10 +139,13 @@ pub struct Task {
     pub image: String,
     pub statement: String,
     pub build: Vec<Vec<String>>,
-    pub test_dir: String,
+    pub tests: Tests,
+    /// Globs the build writes to, left out of the diff.
+    pub build_output: Vec<String>,
     pub expected_tests: Vec<String>,
     pub protected: Vec<String>,
     pub limits: Limits,
+    pub resources: Resources,
     pub hidden: Option<Hidden>,
     /// Behaviour tests, shaped like the hidden test. The final check runs
     /// them after the verdict, and they never change it.
@@ -180,11 +235,20 @@ impl Task {
         if f.build.is_empty() || f.build.iter().any(|c| c.is_empty() || c[0].is_empty()) {
             return Err("build must list at least one command, each a non-empty list".to_owned());
         }
-        relative("test_dir", &f.test_dir)?;
+        let tests = f.tests()?;
+        for glob in &f.build_output {
+            if glob.is_empty() || glob.starts_with([':', '/']) {
+                return Err(format!(
+                    "build_output {glob:?} must be a glob relative to the source"
+                ));
+            }
+        }
+        let resources = f.sandbox.check()?;
+        let gbuild = matches!(tests, Tests::Gbuild { .. });
         for p in &f.protected {
             relative("protected", p)?;
         }
-        test_names("expected_tests", &f.expected_tests)?;
+        test_names("expected_tests", &f.expected_tests, gbuild)?;
         let mut limits = Limits::default();
         let o = &f.limits;
         if let Some(n) = o.max_requests {
@@ -208,7 +272,10 @@ impl Task {
                 ));
             }
         };
-        let hidden = f.hidden.map(|h| load_tests("hidden", h)).transpose()?;
+        let hidden = f
+            .hidden
+            .map(|h| load_tests("hidden", h, gbuild))
+            .transpose()?;
         if let Some(h) = &hidden
             && h.tests.iter().any(|t| f.expected_tests.contains(t))
         {
@@ -233,7 +300,10 @@ impl Task {
                 );
             }
         }
-        let assay = f.assay.map(|a| load_tests("assay", a)).transpose()?;
+        let assay = f
+            .assay
+            .map(|a| load_tests("assay", a, gbuild))
+            .transpose()?;
         if let Some(a) = &assay {
             let taken = |t: &String| {
                 f.expected_tests.contains(t) || hidden.as_ref().is_some_and(|h| h.tests.contains(t))
@@ -254,10 +324,12 @@ impl Task {
             image: f.image,
             statement: f.statement,
             build: f.build,
-            test_dir: f.test_dir,
+            tests,
+            build_output: f.build_output,
             expected_tests: f.expected_tests,
             protected: f.protected,
             limits,
+            resources,
             hidden,
             assay,
             scope: f.scope,
@@ -279,11 +351,18 @@ impl Task {
         for command in &self.build {
             text.push_str(&format!("    {}\n", command.join(" ")));
         }
-        text.push_str(&format!(
-            "\nThe `run_tests` tool runs CTest in `{}`. These tests must keep passing: {}.\n",
-            self.test_dir,
-            self.expected_tests.join(", ")
-        ));
+        match &self.tests {
+            Tests::Ctest { dir } => text.push_str(&format!(
+                "\nThe `run_tests` tool runs CTest in `{dir}`. These tests must keep passing: {}.\n",
+                self.expected_tests.join(", ")
+            )),
+            // A program can hold a hundred tests, so they aren't listed.
+            Tests::Gbuild { programs } => text.push_str(&format!(
+                "\nThe `run_tests` tool builds and runs these test programs: {}. All {} of their tests must keep passing.\n",
+                programs.join(", "),
+                self.expected_tests.len()
+            )),
+        }
         if !self.protected.is_empty() {
             text.push_str(&format!(
                 "\nRead-only (tests and their build files): {}.\n",
@@ -296,13 +375,25 @@ impl Task {
     /// What the log records about the task, hidden test included; the log
     /// is the maintainer's, not the model's.
     pub fn to_json(&self) -> Value {
+        let (system, test_dir, programs) = match &self.tests {
+            Tests::Ctest { dir } => ("cmake", Some(dir), None),
+            Tests::Gbuild { programs } => ("gbuild", None, Some(programs)),
+        };
         json!({
             "id": self.id,
             "source": self.source,
             "image": self.image,
             "statement": self.statement,
             "build": self.build,
-            "test_dir": self.test_dir,
+            "build_system": system,
+            "test_dir": test_dir,
+            "test_programs": programs,
+            "build_output": self.build_output,
+            "sandbox": {
+                "memory_bytes": self.resources.memory,
+                "cpus": self.resources.cpus,
+                "build_seconds": self.resources.build_time.map(|t| t.as_secs()),
+            },
             "expected_tests": self.expected_tests,
             "protected": self.protected,
             "tool_cpu_seconds": self.limits.tool_cpu.as_secs_f64(),
@@ -342,17 +433,81 @@ fn relative(what: &str, path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Test names go into a CTest regular expression, so keep them plain.
-fn test_names(what: &str, names: &[String]) -> Result<(), String> {
+impl TaskFile {
+    /// How the tests run, from the fields the build system needs.
+    fn tests(&self) -> Result<Tests, String> {
+        match self.build_system {
+            BuildSystem::Cmake => {
+                let dir = self
+                    .test_dir
+                    .clone()
+                    .ok_or("test_dir is required with build_system cmake")?;
+                relative("test_dir", &dir)?;
+                if !self.test_programs.is_empty() {
+                    return Err("test_programs is only for build_system gbuild".to_owned());
+                }
+                Ok(Tests::Ctest { dir })
+            }
+            BuildSystem::Gbuild => {
+                if self.test_dir.is_some() {
+                    return Err("test_dir is only for build_system cmake".to_owned());
+                }
+                // They become part of a make target and a file name.
+                test_names("test_programs", &self.test_programs, false)?;
+                Ok(Tests::Gbuild {
+                    programs: self.test_programs.clone(),
+                })
+            }
+        }
+    }
+}
+
+impl SandboxFile {
+    fn check(&self) -> Result<Resources, String> {
+        fn within<T: PartialOrd + std::fmt::Display + From<u8>>(
+            what: &str,
+            value: Option<T>,
+            max: T,
+        ) -> Result<Option<T>, String> {
+            match value {
+                Some(n) if n < T::from(1) || n > max => {
+                    Err(format!("sandbox.{what} must be 1 to {max}, not {n}"))
+                }
+                other => Ok(other),
+            }
+        }
+        Ok(Resources {
+            memory: within("memory_gb", self.memory_gb, MAX_MEMORY_GB)?.map(|n| n << 30),
+            cpus: within("cpus", self.cpus, MAX_CPUS)?,
+            build_time: within("build_minutes", self.build_minutes, MAX_BUILD_MINUTES)?
+                .map(|n| Duration::from_secs(n * 60)),
+        })
+    }
+}
+
+/// Test names go into a CTest regular expression or a make command, so keep
+/// them plain. With `gbuild`, each is a class and a method, `Class::method`.
+fn test_names(what: &str, names: &[String], gbuild: bool) -> Result<(), String> {
     if names.is_empty() {
         return Err(format!("{what} must name at least one test"));
     }
     for name in names {
-        if name.is_empty()
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        {
+        let plain = |part: &str| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        };
+        if gbuild {
+            if !name
+                .split_once("::")
+                .is_some_and(|(class, method)| plain(class) && plain(method))
+            {
+                return Err(format!(
+                    "{what}: test name {name:?} must be Class::method, plainly written"
+                ));
+            }
+        } else if !plain(name) {
             return Err(format!(
                 "{what}: test name {name:?} may use only letters, digits, '_' and '-'"
             ));
@@ -363,7 +518,7 @@ fn test_names(what: &str, names: &[String]) -> Result<(), String> {
 
 /// Reads a folder of extra test files: the hidden test (`what` is
 /// "hidden") or the behaviour tests ("assay").
-fn load_tests(what: &str, h: HiddenFile) -> Result<Hidden, String> {
+fn load_tests(what: &str, h: HiddenFile, gbuild: bool) -> Result<Hidden, String> {
     if !h.dir.is_absolute() {
         return Err(format!("{what}.dir must be an absolute path"));
     }
@@ -374,7 +529,7 @@ fn load_tests(what: &str, h: HiddenFile) -> Result<Hidden, String> {
             return Err(format!("{what}.register.line must be one non-empty line"));
         }
     }
-    test_names(&format!("{what}.tests"), &h.tests)?;
+    test_names(&format!("{what}.tests"), &h.tests, gbuild)?;
     let mut files = Vec::new();
     let entries = fs::read_dir(&h.dir)
         .map_err(|e| format!("cannot read {what} test folder {}: {e}", h.dir.display()))?;
@@ -612,6 +767,75 @@ mod tests {
             let text = file("").replace(from, to);
             let error = check(&text).unwrap_err();
             assert!(error.contains(wanted), "{to}: {error}");
+        }
+    }
+
+    fn gbuild(extra: &str) -> String {
+        format!(
+            r#"{{"id": "lo", "source": "/src", "image": "img", "statement": "Fix it.",
+               "build": [["make", "Library_tl"]], "build_system": "gbuild",
+               "test_programs": ["tools_test"],
+               "expected_tests": ["ZCodecTest::testMakeDummyFile"]{extra}}}"#
+        )
+    }
+
+    #[test]
+    fn reads_a_gbuild_task_with_its_own_limits() {
+        let task = check(&gbuild(
+            r#", "build_output": ["workdir/**"],
+               "sandbox": {"memory_gb": 16, "cpus": 8, "build_minutes": 60}"#,
+        ))
+        .unwrap();
+        assert_eq!(
+            task.tests,
+            Tests::Gbuild {
+                programs: vec!["tools_test".to_owned()]
+            }
+        );
+        assert_eq!(task.resources.memory, Some(16 << 30));
+        assert_eq!(task.resources.cpus, Some(8));
+        assert_eq!(task.resources.build_time, Some(Duration::from_secs(3600)));
+        assert_eq!(task.to_json()["build_system"], "gbuild");
+        let prompt = task.prompt();
+        assert!(
+            prompt.contains("tools_test") && prompt.contains("All 1 of"),
+            "{prompt}"
+        );
+        // A CMake task keeps the sandbox's limits and its wording.
+        let cmake = check(&file("")).unwrap();
+        assert_eq!(cmake.resources, Resources::default());
+        assert!(cmake.prompt().contains("runs CTest in `b`"));
+    }
+
+    #[test]
+    fn refuses_mixed_build_systems_and_limits_out_of_range() {
+        let bad = [
+            (
+                gbuild(r#", "test_dir": "b""#),
+                "only for build_system cmake",
+            ),
+            (
+                file(r#", "test_programs": ["x"]"#),
+                "only for build_system gbuild",
+            ),
+            (
+                gbuild("").replace(r#"["tools_test"]"#, "[]"),
+                "at least one",
+            ),
+            (gbuild("").replace("tools_test", "a b"), "test name"),
+            (gbuild("").replace("ZCodecTest::", ""), "Class::method"),
+            (gbuild("").replace("::testMake", "::$(x)"), "Class::method"),
+            (gbuild(r#", "sandbox": {"memory_gb": 64}"#), "1 to 32"),
+            (gbuild(r#", "sandbox": {"cpus": 0}"#), "1 to 16"),
+            (gbuild(r#", "build_output": ["/w"]"#), "build_output"),
+            (
+                file("").replace(r#""test_dir": "b", "#, ""),
+                "test_dir is required",
+            ),
+        ];
+        for (text, wanted) in bad {
+            let error = check(&text).unwrap_err();
+            assert!(error.contains(wanted), "{text}: {error}");
         }
     }
 

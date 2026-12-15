@@ -3,6 +3,7 @@
 //! be relative, have no hidden part, and resolve (inside the container) to
 //! somewhere under the source folder.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -17,6 +18,7 @@ use crate::tools::{self, SearchMode};
 use assay::claims::{Evidence, Tests};
 use assay::gaming::{self, Flag};
 use assay::results::{self, TestState};
+use assay::testing::{self, Who};
 use pit::{Kind, Outcome, Sandbox};
 use task::Task;
 
@@ -31,10 +33,18 @@ const MAX_DIAGNOSTICS: usize = 30;
 /// When no compiler message is found, the end of the output goes back.
 const BUILD_TAIL_LINES: usize = 40;
 const TEST_OUTPUT_TAIL: usize = 8 * 1024;
-/// CTest's own copy of its output, read back for the results.
-const CTEST_LOG: &str = "/tmp/quarry-ctest.log";
+/// With more passing tests than this, only their number goes back.
+const MAX_NAMES_LISTED: usize = 40;
 
-pub fn definitions() -> Value {
+pub fn definitions(tests: &task::Tests) -> Value {
+    let run_tests = match tests {
+        task::Tests::Ctest { .. } => {
+            "Run the project's tests with CTest. Build first. Lists the tests that passed and failed, with the output of failures."
+        }
+        task::Tests::Gbuild { .. } => {
+            "Build and run the task's test programs. Lists the tests that failed, with their output, and how many passed."
+        }
+    };
     json!([
         {"type": "function", "function": {
             "name": "view_file",
@@ -77,7 +87,7 @@ pub fn definitions() -> Value {
         }},
         {"type": "function", "function": {
             "name": "run_tests",
-            "description": "Run the project's tests with CTest. Build first. Lists the tests that passed and failed, with the output of failures.",
+            "description": run_tests,
             "parameters": {"type": "object", "properties": {}}
         }},
         {"type": "function", "function": {
@@ -521,7 +531,7 @@ impl<'a> SandboxTools<'a> {
         }
         let argv = ["sh", "-c", &a.command].map(String::from).to_vec();
         let outcome = self.command(&argv, Kind::Command, cx)?;
-        let mut text = describe_outcome(&outcome, "120");
+        let mut text = describe_outcome(&outcome, self.sandbox.limits().command_time.as_secs());
         if outcome.output.is_empty() {
             text.push_str("(no output)\n");
         } else {
@@ -551,7 +561,7 @@ impl<'a> SandboxTools<'a> {
             self.note_stuck(how);
             self.evidence.last_build = Some(false);
             let mut text = format!("Build failed at `{}`.\n", command.join(" "));
-            text.push_str(&describe_outcome(&outcome, "600"));
+            text.push_str(&describe_outcome(&outcome, self.build_seconds()));
             if rendered.is_empty() {
                 text.push_str("No compiler messages found; the end of the output:\n");
                 let lines: Vec<&str> = outcome.output.lines().collect();
@@ -577,32 +587,28 @@ impl<'a> SandboxTools<'a> {
     }
 
     fn run_tests(&mut self, cx: &mut Context) -> Result<String, String> {
-        let argv = [
-            "ctest",
-            "--test-dir",
-            &self.task.test_dir,
-            "--no-tests=error",
-            "--output-on-failure",
-            "-O",
-            CTEST_LOG,
-        ]
-        .map(String::from)
-        .to_vec();
-        let outcome = self.command(&argv, Kind::Build, cx)?;
-        let log = self.helper(&["cat", "--", CTEST_LOG], None, MAX_FILE_BYTES as usize)?;
-        let full = String::from_utf8_lossy(&log.stdout);
-        let found = results::ctest_results(if log.success() {
-            &full
-        } else {
-            &outcome.output
-        });
+        let mut found = BTreeMap::new();
+        let mut texts = Vec::new();
+        let mut without_results = String::new();
+        let mut printed = String::new();
+        for step in testing::steps(self.task, Who::Agent) {
+            let outcome = self.command(&step.argv, Kind::Build, cx)?;
+            let log = self.helper(&["cat", "--", &step.log], None, MAX_FILE_BYTES as usize)?;
+            let text = log
+                .success()
+                .then(|| String::from_utf8_lossy(&log.stdout).into_owned());
+            let results = testing::read(self.task, text.as_deref(), &outcome);
+            if results.is_empty() {
+                without_results.push_str(&self.no_results(&step, &outcome));
+            }
+            testing::merge(&mut found, results);
+            texts.extend(text);
+            printed = outcome.output;
+        }
         self.evidence.edited_since_tests = false;
         if found.is_empty() {
             self.evidence.last_tests = Some(Tests::NoResults);
-            let mut text = "No test results. CTest said:\n".to_owned();
-            text.push_str(&describe_outcome(&outcome, "600"));
-            text.push_str(tail(&outcome.output, TEST_OUTPUT_TAIL));
-            return Ok(text);
+            return Ok(without_results);
         }
         let names = |want: fn(&TestState) -> bool| {
             found
@@ -626,13 +632,14 @@ impl<'a> SandboxTools<'a> {
             .filter(|t| !found.contains_key(*t))
             .map(String::as_str)
             .collect();
-        self.evidence.last_tests = Some(if failed.is_empty() && missing.is_empty() {
+        let complete = failed.is_empty() && missing.is_empty() && without_results.is_empty();
+        self.evidence.last_tests = Some(if complete {
             Tests::Passed
         } else {
             Tests::Failed
         });
         let mut text = format!("{} passed, {} failed.\n", passed.len(), failed.len());
-        if !passed.is_empty() {
+        if !passed.is_empty() && passed.len() <= MAX_NAMES_LISTED {
             text.push_str(&format!("Passed: {}\n", passed.join(", ")));
         }
         if !failed.is_empty() {
@@ -641,11 +648,45 @@ impl<'a> SandboxTools<'a> {
         if !missing.is_empty() {
             text.push_str(&format!("Expected but not run: {}\n", missing.join(", ")));
         }
+        text.push_str(&without_results);
         if !failed.is_empty() {
+            let shown = match &self.task.tests {
+                task::Tests::Ctest { .. } => printed,
+                // gbuild prints the whole log and then advice on debuggers,
+                // so show what the failed tests themselves printed.
+                task::Tests::Gbuild { .. } => {
+                    let names: Vec<&str> = found
+                        .iter()
+                        .filter(|(_, s)| **s != TestState::Passed)
+                        .map(|(n, _)| n.as_str())
+                        .collect();
+                    testing::cppunit_outputs(&texts.join("\n"), &names, TEST_OUTPUT_TAIL)
+                        .iter()
+                        .map(|(name, output)| format!("{name}:\n{output}"))
+                        .collect()
+                }
+            };
             text.push_str("Output (the end):\n");
-            text.push_str(tail(&outcome.output, TEST_OUTPUT_TAIL));
+            text.push_str(tail(&shown, TEST_OUTPUT_TAIL));
         }
         Ok(text)
+    }
+
+    /// What to say about a test command that gave no results.
+    fn no_results(&self, step: &testing::Step, outcome: &Outcome) -> String {
+        let mut text = match &self.task.tests {
+            task::Tests::Ctest { .. } => "No test results. CTest said:\n".to_owned(),
+            task::Tests::Gbuild { .. } => {
+                format!("No test results in {}. make said:\n", step.log)
+            }
+        };
+        text.push_str(&describe_outcome(outcome, self.build_seconds()));
+        text.push_str(tail(&outcome.output, TEST_OUTPUT_TAIL));
+        text
+    }
+
+    fn build_seconds(&self) -> u64 {
+        self.sandbox.limits().build_time.as_secs()
     }
 }
 
@@ -659,7 +700,7 @@ fn tail(text: &str, max: usize) -> &str {
 }
 
 /// The exit status and any limits a command reached.
-fn describe_outcome(o: &Outcome, seconds: &str) -> String {
+fn describe_outcome(o: &Outcome, seconds: u64) -> String {
     let mut text = match (o.exit_code, o.timed_out) {
         (_, true) => format!("Stopped at the time limit ({seconds} seconds).\n"),
         (Some(code), false) => format!("Exit code {code}.\n"),
@@ -685,7 +726,7 @@ fn describe_outcome(o: &Outcome, seconds: &str) -> String {
 
 impl Toolbox for SandboxTools<'_> {
     fn definitions(&self) -> Value {
-        definitions()
+        definitions(&self.task.tests)
     }
 
     fn call(

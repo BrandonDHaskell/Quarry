@@ -67,7 +67,8 @@ pub struct Options {
     pub url: String,
     /// Each agent's time limit.
     pub max_minutes: u64,
-    /// An agent's memory limit, which the next start must fit.
+    /// An agent's memory limit, which the next start must fit, for a task
+    /// that doesn't set its own.
     pub agent_memory: u64,
     /// Memory kept free beyond every agent's limit.
     pub spare_memory: u64,
@@ -120,6 +121,8 @@ struct Running {
     child: Child,
     run: String,
     slot: Slot,
+    /// Its memory limit.
+    memory: u64,
     stop_asked: Option<Instant>,
     killed: bool,
     started: Instant,
@@ -636,7 +639,10 @@ impl<'a> Queue<'a> {
             };
             let name = job.name.clone();
             let dir = self.o.intake.join(&job.folder);
-            if !self.memory_ok()? {
+            // A task that doesn't load fails when it starts, with the reason.
+            let memory = Task::load(&dir.join("task.json"))
+                .map_or(self.o.agent_memory, |t| self.memory_limit(&t));
+            if !self.memory_ok(memory)? {
                 return Ok(());
             }
             let replay = dir.join("replay.json");
@@ -665,15 +671,23 @@ impl<'a> Queue<'a> {
 
     /// Whether free memory covers another agent's limit, the spare, and
     /// whatever the running agents may still use under their limits.
-    fn memory_ok(&mut self) -> Result<bool, String> {
+    fn memory_ok(&mut self, next: u64) -> Result<bool, String> {
         let available = self.host.mem_available()?;
-        let mut needed = self.o.agent_memory.saturating_add(self.o.spare_memory);
-        let runs: Vec<String> = self.running.values().map(|r| r.run.clone()).collect();
-        for run in runs {
+        let mut needed = next.saturating_add(self.o.spare_memory);
+        let runs: Vec<(String, u64)> = self
+            .running
+            .values()
+            .map(|r| (r.run.clone(), r.memory))
+            .collect();
+        for (run, limit) in runs {
             let used = self.host.run_memory(&run);
-            needed = needed.saturating_add(self.o.agent_memory.saturating_sub(used));
+            needed = needed.saturating_add(limit.saturating_sub(used));
         }
         Ok(available >= needed)
+    }
+
+    fn memory_limit(&self, task: &Task) -> u64 {
+        task.resources.memory.unwrap_or(self.o.agent_memory)
     }
 
     fn start(&mut self, name: &str, dir: &Path, replay: Option<PathBuf>) -> Result<(), String> {
@@ -770,6 +784,7 @@ impl<'a> Queue<'a> {
                 child,
                 run,
                 slot,
+                memory: self.memory_limit(&task),
                 stop_asked: None,
                 killed: false,
                 started: Instant::now(),

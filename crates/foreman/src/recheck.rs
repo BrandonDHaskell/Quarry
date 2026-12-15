@@ -109,6 +109,7 @@ pub fn run(s: &Settings, progress: &mut dyn Write) -> Result<Vec<Rechecked>, Str
     config.protected = s.task.protected.iter().map(PathBuf::from).collect();
     config.require_snapshot = s.require_snapshot;
     config.limits = s.sandbox_limits.clone();
+    config.exclude.extend(s.task.build_output.iter().cloned());
 
     // Every diff is read before any container starts.
     let patches = s

@@ -111,6 +111,7 @@ fn parse_recheck(
         })
         .transpose()?;
     let state = pit::cli::state_dir()?;
+    let sandbox_limits = crate::sandbox_limits(&task.resources);
     Ok(Some(recheck::Settings {
         task,
         diffs,
@@ -119,7 +120,7 @@ fn parse_recheck(
         out_dir: out.unwrap_or_else(|| state.join("tasks")),
         export,
         require_snapshot: !plain,
-        sandbox_limits: pit::Limits::default(),
+        sandbox_limits,
         session: if known {
             crate::session::Policy::RecordOnly
         } else {
@@ -197,6 +198,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
         task.limits.agent.max_time = Duration::from_secs(minutes * 60);
     }
     let state = pit::cli::state_dir()?;
+    let sandbox_limits = crate::sandbox_limits(&task.resources);
     Ok(Some(Settings {
         task,
         url,
@@ -208,7 +210,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
         out_dir: out.unwrap_or_else(|| state.join("tasks")),
         require_snapshot: !plain,
         tool_limits: mason::tools::Limits::default(),
-        sandbox_limits: pit::Limits::default(),
+        sandbox_limits,
         retry_delay: Duration::from_secs(1),
         // Scripted replies are fixed, so only a run that uses Qwen is held
         // to the session rules.

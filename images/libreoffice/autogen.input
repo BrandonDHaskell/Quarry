@@ -11,9 +11,7 @@
 --without-galleries
 --without-webdav
 --without-gssapi
---without-yrs
 --disable-rust-uno
---with-locales=en
 --with-lang=en-US
 --enable-python=no
 --disable-odk

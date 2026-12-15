@@ -38,8 +38,8 @@ Work in this order.
 - [x] Write a container build file with the tools LibreOffice needs, and a named user for each agent.
 - [x] Start with a small configuration: no Java, help, translations or online updates.
 - [x] With approval, download the libraries it needs once, and check them against LibreOffice's own checksums.
-- [ ] Build it offline in the sandbox. Always use the folder path agents will see, because the build records it.
-- [ ] Record the time, peak memory and disk space of a full build, and of rebuilding after a one-file change.
+- [x] Build it offline in the sandbox. Always use the folder path agents will see, because the build records it.
+- [x] Record the time, peak memory and disk space of a full build, and of rebuilding after a one-file change.
 
 **2. Prepare the source**
 - [ ] Make a read-only copy of the source and finished build, with no Git history.
@@ -47,8 +47,8 @@ Work in this order.
 - [ ] Confirm that nothing rebuilds when nothing has changed, including in a slot's copy.
 
 **3. Teach the harness**
-- [ ] Support gbuild: build one module, and report compiler errors.
-- [ ] Support CppUnit: run one test program or one test, and list what passed and failed. Finding no tests counts as a failure.
+- [x] Support gbuild: build one module, and report compiler errors.
+- [x] Support CppUnit: run one test program or one test, and list what passed and failed. Finding no tests counts as a failure.
 - [ ] Set up the environment LibreOffice's tests expect, including running without a display.
 - [ ] Confirm `search` leaves out build output and finishes within its time limit.
 - [ ] Protect the module's tests and the files that list them. The final check restores all original tests.
@@ -190,3 +190,22 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - **One changed file** (`zcodec.cxx`), with 8 CPUs and 16 GB: compiled, linked and tested in 6 s.
   - **The first bug is real in this build.** With the hidden test added, the old code fails only `testSmallOutputBuffer` (49,152 of 100,000 bytes, as the fix's description says). With the fix, all 103 tests pass. Each was run once; admission still needs its six runs.
   - **A failed test prints "finished" too,** as expected from the source, and its program ends with an error. An unknown test name is also an error, with no test run.
+- **gbuild in the harness, December 14, 2026:**
+  - `assay`'s `testing.rs` holds the one interface. CMake tasks keep the same commands and wording, which a test checks.
+  - The finished build holds an old test log, so it's deleted before each run. A compile error then gives no results instead of the old ones.
+  - The tested code prints into the same log as the test runner. A pass therefore also needs the program's exit code and its last line, `OK (N)`, to agree with the tests seen.
+  - A task's time limit applies to a whole test program, which holds many tests. The test that was running is reported as `Timeout`.
+  - The queue plans memory with each task's own limit.
+  - Checked on a stand-in project in real containers, not yet on LibreOffice itself. These container tests don't run in CI.
+- **Part 2, the full build, December 14 and 15, 2026,** offline, in one clean build after three partial ones:
+  - **Cost:** 14 min 8 s with 24 CPUs, 9,274 files compiled. Free memory on the host fell about 10 GB at most. The source and finished build together take 5.7 GB, in about 312,000 files and folders.
+  - **Building again** compiles nothing, in place and in a copy, and takes 4 s. Ten steps that write version metadata always run.
+  - **One changed file** in `svl`, with 8 CPUs and 16 GB: compiled, linked and tested in 8 s.
+  - **The second bug is real in this build.** With its hidden test added, the old code fails only `testFractionOutOfRange` (it prints -5000000000 instead of `#FMT`). With the fix, all 22 tests pass. Each was run once. This also confirms that a release build shows both bugs.
+  - **Limits for the first tasks:** the starting values stay: 16 GB, 8 CPUs, 60 minutes for a build and 10 for a test program. They are far above what one module needs, but an agent that changes a shared header can make much of LibreOffice rebuild.
+- **What the partial builds showed:**
+  - `--without-yrs` turns Yrs on in part: the Makefiles only check that the setting isn't empty. The option is left out instead.
+  - `--with-locales=en` breaks test programs that name the standard locale component, such as `svl`'s. All locale data is built.
+  - Every build needs the downloaded archives to exist, so they are kept in the source, in `external/tarballs`.
+  - Some rules depend on `/` by mistake, and `/` is new in every container, so 1,391 steps ran again each time. `GMAKE_OPTIONS` now tells `make` to ignore it, in `build.sh` and in Quarry's sandbox.
+- **Still to measure:** how long Quarry's diff takes on this many files, and the same "does nothing" check in a slot's copy, as `quarry`.

@@ -376,6 +376,31 @@ fn waits_for_memory_before_starting_another_agent() {
 }
 
 #[test]
+fn a_tasks_own_memory_limit_is_what_must_fit() {
+    // 30 GiB free holds two default agents (8 + 8 spare, then 7 more the
+    // first may use), but not one beside an agent that may use 16.
+    for (memory, together) in [(None, 2), (Some(16), 1)] {
+        let s = setup(2);
+        s.task("a-task", "pass");
+        s.task("b-task", "pass");
+        if let Some(gb) = memory {
+            for name in ["a-task", "b-task"] {
+                let file = s.options.intake.join(name).join("task.json");
+                let mut task: serde_json::Value =
+                    serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+                task["sandbox"] = json!({"memory_gb": gb});
+                fs::write(&file, task.to_string()).unwrap();
+            }
+        }
+        let mut h = host();
+        h.available = 30 << 30;
+        let (result, _) = s.run(&mut h);
+        assert_eq!(result.unwrap(), Ended::Empty);
+        assert_eq!(s.max_concurrency(), together, "{memory:?}");
+    }
+}
+
+#[test]
 fn a_stop_request_asks_one_agent_and_the_rest_carry_on() {
     let s = setup(2);
     s.task("a-task", "obey");

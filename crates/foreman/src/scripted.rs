@@ -79,6 +79,7 @@ impl Drop for Setup {
             "--",
             &self.scratch.path().join("src").to_string_lossy(),
             &self.scratch.path().join("src-u10002").to_string_lossy(),
+            &self.scratch.path().join("lo").to_string_lossy(),
             &self.scratch.path().join("slot").to_string_lossy(),
         ]);
     }
@@ -1102,4 +1103,208 @@ fn behaviour_tests_that_dont_build_leave_the_verdict_alone() {
         "{assay}"
     );
     assert_eq!(assay["tests"]["assay_negatives"], "not run");
+}
+
+// A stand-in for LibreOffice: a Makefile with a `CppunitTest_` target, and a
+// test program that prints what LibreOffice's runner prints. It needs an
+// image with make and a C++ compiler.
+
+const GBUILD_IMAGE: &str = "localhost/quarry-libreoffice:1";
+
+const GBUILD_MAKEFILE: &str = "\
+.PHONY: CppunitTest_clamp_test
+LOG = workdir/CppunitTest/clamp_test.test.log
+CppunitTest_clamp_test: workdir/clamp_test
+\t@mkdir -p workdir/CppunitTest
+\t@./workdir/clamp_test > $(LOG) 2>&1 || { cat $(LOG); exit 1; }
+workdir/clamp_test: qa/clamp_test.cpp src/clamp.cpp src/clamp.hpp
+\tg++ -std=c++20 -Isrc -o $@ qa/clamp_test.cpp src/clamp.cpp
+";
+
+/// The test program, with or without the hidden test.
+fn gbuild_test(hidden: bool) -> String {
+    let case = |name: &str, input: i32, want: i32| {
+        format!("    run(\"(anonymous namespace)::ClampTest::{name}\", {input}, {want});\n")
+    };
+    let mut cases = case("testHigh", 150, 100) + &case("testMiddle", 50, 50);
+    if hidden {
+        cases.push_str(&case("testNegative", -5, 0));
+    }
+    r#"#include <cstdlib>
+#include <iostream>
+#include <string>
+#include "clamp.hpp"
+
+static int ran = 0;
+static std::string failures;
+
+static void run(const std::string& name, int input, int want) {
+    if (const char* only = std::getenv("CPPUNIT_TEST_NAME")) {
+        if (!name.ends_with(only)) return;
+    }
+    ++ran;
+    std::cout << "[_RUN_____] " << name << std::endl;
+    int got = clamp_percent(input);
+    if (got != want) {
+        std::cout << "equality assertion failed\n- Expected: " << want << "\n- Actual  : " << got << std::endl;
+        failures += "Test name: " + name + "\n";
+    }
+    std::cout << name << " finished in: 0ms" << std::endl;
+}
+
+int main() {
+CASES    if (ran == 0) std::cout << "Fatal error: CPPUNIT_TEST_NAME contains no valid tests" << std::endl;
+    if (ran == 0 || !failures.empty()) {
+        std::cout << failures << "Failures !!!" << std::endl;
+        return 1;
+    }
+    std::cout << "OK (" << ran << ")" << std::endl;
+}
+"#
+    .replace("CASES", &cases)
+}
+
+fn setup_gbuild(script: Vec<Scripted>) -> Option<Setup> {
+    enabled()?;
+    let podman = Podman::find().unwrap();
+    if podman.call(["image", "exists", GBUILD_IMAGE]).is_err() {
+        eprintln!("skipped: no image {GBUILD_IMAGE}");
+        return None;
+    }
+    let mut s = setup(GBUILD_IMAGE, script, false);
+    let source = s.scratch.path().join("lo");
+    // The finished build's old log says everything passed, hidden test too.
+    let stale =
+        "[_RUN_____] ClampTest::testNegative\nClampTest::testNegative finished in: 0ms\nOK (1)\n";
+    let visible = gbuild_test(false);
+    let files = [
+        ("Makefile", GBUILD_MAKEFILE),
+        ("src/clamp.hpp", SOURCE[1].1),
+        ("src/clamp.cpp", CLAMP_CPP),
+        ("qa/clamp_test.cpp", visible.as_str()),
+        ("workdir/CppunitTest/clamp_test.test.log", stale),
+    ];
+    for (name, text) in files {
+        s.scratch.write(&format!("lo/{name}"), text);
+        let file = source.join(name);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        for dir in file
+            .ancestors()
+            .skip(1)
+            .take_while(|d| d.starts_with(&source))
+        {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    s.scratch
+        .write("lo-hidden/clamp_test.cpp", gbuild_test(true));
+    s.settings.task = Task::from_value(json!({
+        "id": "clamp",
+        "source": source,
+        "image": GBUILD_IMAGE,
+        "statement": "clamp_percent should clamp values below 0 to 0.",
+        "build_system": "gbuild",
+        "build": [["make", "workdir/clamp_test"]],
+        "test_programs": ["clamp_test"],
+        "build_output": ["workdir/**"],
+        "expected_tests": ["ClampTest::testHigh", "ClampTest::testMiddle"],
+        "protected": ["qa"],
+        "hidden": {
+            "dir": s.scratch.path().join("lo-hidden"),
+            "install_at": "qa",
+            "tests": ["ClampTest::testNegative"],
+        },
+    }))
+    .unwrap();
+    s.settings.task.limits.agent.idle_timeout = Duration::from_secs(10);
+    let source = source.to_string_lossy().into_owned();
+    podman
+        .call(["unshare", "chown", "-R", "10001:10001", "--", &source])
+        .unwrap();
+    Some(s)
+}
+
+#[test]
+fn a_gbuild_fix_passes_with_a_hidden_test_in_a_protected_file() {
+    let Some(s) = setup_gbuild(vec![
+        turn(&[fix("0")]),
+        turn(&[("build", json!({}))]),
+        turn(&[("run_tests", json!({}))]),
+        turn(&[finish()]),
+    ]) else {
+        return;
+    };
+    let r = go(&s);
+    assert_eq!(
+        r.outcome.verdict,
+        Verdict::VerifiedSuccess,
+        "{}",
+        r.report["check_detail"]
+    );
+    assert_eq!(r.report["tests"]["ClampTest::testNegative"], "passed");
+    assert_eq!(r.report["claim"]["checked"], true, "{}", r.report["claim"]);
+    // The build's own output isn't part of the diff.
+    assert_eq!(r.report["diff_files"], 1, "{}", r.report);
+    let seen = tool_results(&s);
+    assert!(
+        seen.iter().any(|t| t.starts_with("2 passed, 0 failed.")),
+        "{seen:?}"
+    );
+    let sent = serde_json::to_string(&s.server.requests()).unwrap();
+    assert!(!sent.contains("testNegative"), "{sent}");
+    assert!(!sent.contains("CTest"), "{sent}");
+}
+
+#[test]
+fn a_wrong_gbuild_fix_fails_and_its_output_is_logged() {
+    let Some(s) = setup_gbuild(vec![turn(&[fix("1")]), turn(&[finish()])]) else {
+        return;
+    };
+    let r = go(&s);
+    assert_eq!(r.outcome.verdict, Verdict::Failed);
+    assert_eq!(
+        r.report["tests"]["ClampTest::testNegative"],
+        "failed: Failed"
+    );
+    assert_eq!(r.report["tests"]["ClampTest::testHigh"], "passed");
+    let failures: Vec<&Value> = r
+        .events
+        .iter()
+        .filter(|e| e["event"] == "check_failures")
+        .collect();
+    // The first run and one rerun of only that test.
+    assert_eq!(failures.len(), 2, "{failures:?}");
+    assert_eq!(failures[1]["only"], "ClampTest::testNegative");
+    let output = failures[0]["output"]["ClampTest::testNegative"]
+        .as_str()
+        .unwrap();
+    assert!(output.contains("- Actual  : 1"), "{output}");
+}
+
+#[test]
+fn a_gbuild_compile_error_never_reads_the_old_log() {
+    let broken = edit("src/clamp.cpp", LINE, "    if (v > 100) return 100\n");
+    let Some(s) = setup_gbuild(vec![
+        turn(&[broken]),
+        turn(&[("run_tests", json!({}))]),
+        turn(&[finish()]),
+    ]) else {
+        return;
+    };
+    let r = go(&s);
+    assert_eq!(r.outcome.verdict, Verdict::Failed);
+    let seen = tool_results(&s);
+    let tests = seen
+        .iter()
+        .find(|t| t.contains("No test results"))
+        .unwrap_or_else(|| panic!("{seen:?}"));
+    assert!(tests.contains("error: expected"), "{tests}");
+    assert!(
+        r.report["check_detail"]
+            .as_str()
+            .unwrap()
+            .contains("the build failed"),
+        "{}",
+        r.report["check_detail"]
+    );
 }
