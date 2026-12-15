@@ -16,6 +16,7 @@ usage: quarry chat [options]
        quarry sandbox run|check [options]
        quarry task run --task FILE [options]
        quarry task recheck --task FILE --diff FILE [options]
+       quarry task admit --draft FILE --repo DIR --fix COMMIT --source DIR --out DIR
        quarry queue run --intake DIR --slots DIR [options]
        quarry queue results --status DIR
 

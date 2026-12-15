@@ -8,6 +8,7 @@ Whether a diff is a fix. Nothing here depends on the agent that wrote it.
 - `gaming.rs`: the cheating scan, a few text rules for weakened, skipped or test-detecting code. Its flags are logged and never shown to the model.
 - `measure.rs`: measuring a diff.
 - `claims.rs`: the agent's claim (finishing) against the verdict, and whether its own tests passed after its last edit.
+- `admission.rs`: whether a past fix makes a fair task, judged from repeated test runs, and which tests to hide.
 - `answer_key.rs`: an answer key, the verdict each known diff must get, which `quarry task recheck --expect` grades against.
 
 Behaviour tests (`assay` in `task.json`) run in `verify.rs` after the verdict: added, built and run once, recorded as `assay_tests`, never changing the verdict.

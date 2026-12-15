@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod admit;
+mod fix;
 pub mod queue;
 pub mod recheck;
 pub mod run;
@@ -14,6 +16,31 @@ pub mod session;
 pub mod task_cli;
 
 pub use run::{Outcome, Settings, run};
+
+/// The agent's container for `task` in `slot`.
+fn container(
+    task: &task::Task,
+    slot: &pit::slots::Slot,
+    require_snapshot: bool,
+    limits: &pit::Limits,
+) -> pit::Config {
+    let mut config = pit::Config::new(&task.image, &slot.source, &slot.dir);
+    config.uid = slot.uid;
+    config.protected = task
+        .protected
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect();
+    config.require_snapshot = require_snapshot;
+    config.limits = limits.clone();
+    // Leaving out every `build` folder suits CMake. LibreOffice has source
+    // in folders of that name, where a change must not go unseen.
+    if matches!(task.tests, task::Tests::Gbuild { .. }) {
+        config.exclude.clear();
+    }
+    config.exclude.extend(task.build_output.iter().cloned());
+    config
+}
 
 /// The sandbox's limits, with what the task asks for in their place.
 fn sandbox_limits(wanted: &task::Resources) -> pit::Limits {

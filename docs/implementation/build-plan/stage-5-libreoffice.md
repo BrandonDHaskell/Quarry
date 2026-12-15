@@ -49,21 +49,21 @@ Work in this order.
 **3. Teach the harness**
 - [x] Support gbuild: build one module, and report compiler errors.
 - [x] Support CppUnit: run one test program or one test, and list what passed and failed. Finding no tests counts as a failure.
-- [ ] Set up the environment LibreOffice's tests expect, including running without a display.
+- [x] Set up the environment LibreOffice's tests expect, including running without a display.
 - [ ] Confirm `search` leaves out build output and finishes within its time limit.
 - [ ] Protect the module's tests and the files that list them. The final check restores all original tests.
-- [ ] For the final check, start from a fresh copy of the finished build and rebuild what changed, as the design says. A full build takes too long.
+- [x] For the final check, start from a fresh copy of the finished build and rebuild what changed, as the design says. A full build takes too long.
 - [ ] Show each agent's steps while it works. Its progress file reaches the export folder only when the run ends, which is too late for runs of hours. Export it during the run, with control codes removed since it holds text Qwen wrote, and add a pane for each agent to `scripts/foreman/watch.sh`.
 
 **4. Prepare and run the task**
-- [ ] Add a command that prepares a task from one past LibreOffice fix and a prepared version. It separates the fix from its test, then accepts the task only if:
+- [x] Add a command that prepares a task from one past LibreOffice fix and a prepared version. It separates the fix from its test, then accepts the task only if:
   - the hidden test fails before the fix and passes after it
   - the module's other tests pass both times
   - six runs of each all agree
-- [ ] Make it say why it rejected a task, and leave nothing behind when it does.
+- [x] Make it say why it rejected a task, and leave nothing behind when it does.
 - [ ] Use it to prepare both bugs. Keep each fix and hidden test away from Qwen.
-- [ ] Draft Qwen's instructions, and have the maintainer check they don't give away the fix.
-- [ ] Set the limits from the measurements below.
+- [x] Draft Qwen's instructions, and have the maintainer check they don't give away the fix.
+- [x] Set the limits from the measurements below.
 - [ ] Rerun the sandbox checks with the new image, and pass Stage 3's safety gate again.
 - [ ] Let Qwen make up to three attempts, one at a time.
 
@@ -196,7 +196,7 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - The tested code prints into the same log as the test runner. A pass therefore also needs the program's exit code and its last line, `OK (N)`, to agree with the tests seen.
   - A task's time limit applies to a whole test program, which holds many tests. The test that was running is reported as `Timeout`.
   - The queue plans memory with each task's own limit.
-  - Checked on a stand-in project in real containers, not yet on LibreOffice itself. These container tests don't run in CI.
+  - Checked on a stand-in project in real containers, and on LibreOffice by the `admit` runs below. These container tests don't run in CI.
 - **Part 2, the full build, December 14 and 15, 2026,** offline, in one clean build after three partial ones:
   - **Cost:** 14 min 8 s with 24 CPUs, 9,274 files compiled. Free memory on the host fell about 10 GB at most. The source and finished build together take 5.7 GB, in about 312,000 files and folders.
   - **Building again** compiles nothing, in place and in a copy, and takes 4 s. Ten steps that write version metadata always run.
@@ -208,4 +208,26 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - `--with-locales=en` breaks test programs that name the standard locale component, such as `svl`'s. All locale data is built.
   - Every build needs the downloaded archives to exist, so they are kept in the source, in `external/tarballs`.
   - Some rules depend on `/` by mistake, and `/` is new in every container, so 1,391 steps ran again each time. `GMAKE_OPTIONS` now tells `make` to ignore it, in `build.sh` and in Quarry's sandbox.
-- **Still to measure:** how long Quarry's diff takes on this many files, and the same "does nothing" check in a slot's copy, as `quarry`.
+- **Quarry's diff, December 15, 2026:** 18 s on the finished build, with 8 CPUs. It's made once, at the end of a run, so it stays as it is. It showed an edited, added, deleted and re-permissioned file, and nothing else.
+- **What the diff check found:** every build writes `external/tarballs/fetch.log`, so a task lists that folder as build output too. The diff also left out every folder named `build`, which suits CMake, but LibreOffice has nine source files in such folders. For gbuild it now leaves out only what the task lists.
+- **`quarry task admit`, December 15, 2026:**
+  - The maintainer writes a draft: a task file without its tests. The fix's files under `protected` are its tests, and the rest is the fix.
+  - The tests run six times on each of three versions: as Qwen gets it, with the fix's tests, and with the fix too. Then the developers' fix goes through the same final check as Qwen's.
+  - The hidden test file is the prepared version's file plus the fix's change to it, not the file as it was at the fix. The spare bug was fixed later than the prepared version, so that file could hold other fixes' tests.
+  - It also rejects a task if building leaves files that would show in every diff, or if the cheating scan flags the developers' own fix.
+  - **Stricter than the design:** it rejects a test that doesn't build before the fix, since Qwen can't guess a name that only the fix adds. It also rejects a task with an unsteady test, instead of dropping the test. With 231 fixes to choose from, that's affordable.
+  - **Not done:** the design's run in random order, which LibreOffice's test runner doesn't offer. Tests in more than one folder are rejected, because a hidden test goes in one.
+  - Checked on stand-in projects, for gbuild and CMake, in real containers.
+  - **Run on LibreOffice the same day,** offline, with 8 CPUs and 16 GB:
+
+    | Fix | Result | Other tests that must keep passing | Time |
+    |---|---|---|---|
+    | First bug | Accepted. The old code returns 49,152 of 100,000 bytes | 111 | 6 min 44 s |
+    | Spare bug | Accepted. The old code prints -5000000000 instead of `#FMT` | 67 | 17 min 26 s |
+    | First bug, with its test changed to use a large buffer | Rejected: the old code passes that test. No folder was left | | 6 min 21 s |
+
+  - In both accepted tasks, all six runs of each version agreed, and the developers' fix passed the final check in a fresh container.
+  - The limits stay at the starting values, and both tasks use them. No test needed a display.
+  - The spare was fixed 1,613 commits after the prepared version, but the two files its fix changes are the same in both.
+- **Qwen's instructions for both bugs** were checked and approved by the maintainer on December 15, 2026. They give the symptom and the module, not the file, fix or test.
+- **Still to measure:** the "does nothing" rebuild check in a slot's copy, as `quarry`.

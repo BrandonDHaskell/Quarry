@@ -104,12 +104,7 @@ pub fn run(s: &Settings, progress: &mut dyn Write) -> Result<Vec<Rechecked>, Str
         .map_err(|e| format!("cannot create slot {}: {e}", slot.dir.display()))?;
     pit::slots::check_separate(std::slice::from_ref(&slot))?;
     let podman = Podman::find()?;
-    let mut config = Config::new(&s.task.image, &slot.source, &slot.dir);
-    config.uid = slot.uid;
-    config.protected = s.task.protected.iter().map(PathBuf::from).collect();
-    config.require_snapshot = s.require_snapshot;
-    config.limits = s.sandbox_limits.clone();
-    config.exclude.extend(s.task.build_output.iter().cloned());
+    let config = crate::container(&s.task, &slot, s.require_snapshot, &s.sandbox_limits);
 
     // Every diff is read before any container starts.
     let patches = s

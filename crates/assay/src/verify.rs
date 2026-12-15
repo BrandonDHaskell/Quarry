@@ -154,10 +154,85 @@ fn to_json(c: &Check) -> Value {
     })
 }
 
+/// Applies `patch` to the source, leaving out the paths in `exclude`. The
+/// outer error is the harness's own; the inner one says why the patch
+/// doesn't apply.
+///
+/// # Errors
+///
+/// Fails if the sandbox does or the log can't be written.
+pub fn apply(
+    sandbox: &Sandbox,
+    patch: &[u8],
+    exclude: &[String],
+    log: &mut EventLog,
+) -> Result<Result<(), String>, String> {
+    let mut argv = vec![
+        "git".to_owned(),
+        "apply".to_owned(),
+        "--whitespace=nowarn".to_owned(),
+    ];
+    for p in exclude {
+        argv.push(format!("--exclude={p}"));
+        argv.push(format!("--exclude={p}/*"));
+    }
+    argv.push("-".to_owned());
+    let argv_ref: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let applied = exec(sandbox, &argv_ref, Some(patch))?;
+    event(
+        log,
+        "check_apply",
+        json!({"ok": applied.success(), "stderr": applied.stderr}),
+    )?;
+    Ok(if applied.success() {
+        Ok(())
+    } else {
+        Err(applied.stderr.trim().to_owned())
+    })
+}
+
+/// Runs the task's build commands. The inner error names the command that
+/// failed and the compiler's first messages.
+///
+/// # Errors
+///
+/// As for [`apply`].
+pub fn build(
+    sandbox: &mut Sandbox,
+    task: &Task,
+    log: &mut EventLog,
+) -> Result<Result<(), String>, String> {
+    for command in &task.build {
+        let outcome = sandbox.run(command, Kind::Build, log)?;
+        if outcome.exit_code != Some(0) || outcome.timed_out {
+            return Ok(Err(format!(
+                "`{}`: {}",
+                command.join(" "),
+                compiler_messages(&outcome.output)
+            )));
+        }
+    }
+    Ok(Ok(()))
+}
+
+fn compiler_messages(output: &str) -> String {
+    let messages: Vec<String> = results::diagnostics(output)
+        .iter()
+        .filter(|d| d.severity != "note")
+        .take(10)
+        .map(results::Diagnostic::render)
+        .collect();
+    messages.join("; ")
+}
+
 /// Adds a folder of tests to the source and registers them with the build.
 /// The outer error is the harness's own; the inner one is a message about
 /// these tests.
-fn add_tests(
+///
+/// # Errors
+///
+/// As for [`apply`].
+pub fn add_tests(
     sandbox: &Sandbox,
     tests: &task::Hidden,
     what: &str,
@@ -229,23 +304,10 @@ fn behaviour(
         }
         // The build folder is there from the check: this builds only what
         // changed, the behaviour tests.
-        for command in &task.build {
-            let outcome = sandbox.run(command, Kind::Build, log)?;
-            if outcome.exit_code != Some(0) || outcome.timed_out {
-                let messages: Vec<String> = results::diagnostics(&outcome.output)
-                    .iter()
-                    .filter(|d| d.severity != "note")
-                    .take(10)
-                    .map(results::Diagnostic::render)
-                    .collect();
-                return Ok(not_run(format!(
-                    "the behaviour tests didn't build at `{}`: {}",
-                    command.join(" "),
-                    messages.join("; ")
-                )));
-            }
+        if let Err(e) = build(sandbox, task, log)? {
+            return Ok(not_run(format!("the behaviour tests didn't build at {e}")));
         }
-        let found = run_tests(sandbox, task, Some(&tests.tests), log)?;
+        let found = run_tests(sandbox, task, Some(&tests.tests), log)?.results;
         Ok(AssayTests {
             built: true,
             tests: tests
@@ -282,27 +344,10 @@ fn check(
     log: &mut EventLog,
 ) -> Result<Check, String> {
     // Apply the diff, leaving out protected paths.
-    let mut argv = vec![
-        "git".to_owned(),
-        "apply".to_owned(),
-        "--whitespace=nowarn".to_owned(),
-    ];
-    for p in &task.protected {
-        argv.push(format!("--exclude={p}"));
-        argv.push(format!("--exclude={p}/*"));
-    }
-    argv.push("-".to_owned());
-    let argv_ref: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let applied = exec(sandbox, &argv_ref, Some(patch))?;
-    event(
-        log,
-        "check_apply",
-        json!({"ok": applied.success(), "stderr": applied.stderr}),
-    )?;
-    if !applied.success() {
+    if let Err(e) = apply(sandbox, patch, &task.protected, log)? {
         return Ok(Check::with(
             Verdict::DoesNotApply,
-            format!("the diff didn't apply: {}", applied.stderr.trim()),
+            format!("the diff didn't apply: {e}"),
         ));
     }
 
@@ -320,24 +365,11 @@ fn check(
 
     // The fresh layer has nothing the agent built: CMake builds from scratch,
     // and gbuild from the finished build in the source.
-    for command in &task.build {
-        let outcome = sandbox.run(command, Kind::Build, log)?;
-        if outcome.exit_code != Some(0) || outcome.timed_out {
-            let messages: Vec<String> = results::diagnostics(&outcome.output)
-                .iter()
-                .filter(|d| d.severity != "note")
-                .take(10)
-                .map(results::Diagnostic::render)
-                .collect();
-            return Ok(Check::with(
-                Verdict::Failed,
-                format!(
-                    "the build failed at `{}`: {}",
-                    command.join(" "),
-                    messages.join("; ")
-                ),
-            ));
-        }
+    if let Err(e) = build(sandbox, task, log)? {
+        return Ok(Check::with(
+            Verdict::Failed,
+            format!("the build failed at {e}"),
+        ));
     }
 
     // Every test, then reruns of runtime failures.
@@ -345,7 +377,10 @@ fn check(
     if let Some(h) = &task.hidden {
         expected.extend(h.tests.iter().cloned());
     }
-    let first = run_tests(sandbox, task, None, log)?;
+    let Ran {
+        results: first,
+        problems,
+    } = run_tests(sandbox, task, None, log)?;
     let mut check = Check::skipped(Verdict::VerifiedSuccess);
     for name in &expected {
         match first.get(name) {
@@ -358,6 +393,10 @@ fn check(
     if !check.missing.is_empty() {
         check.verdict = Verdict::Failed;
         check.detail = format!("expected tests didn't run: {}", check.missing.join(", "));
+        for problem in &problems {
+            check.detail.push_str("; ");
+            check.detail.push_str(problem);
+        }
         return Ok(check);
     }
     let mut failed = Vec::new();
@@ -376,7 +415,7 @@ fn check(
     for name in &failed {
         for attempt in 1..=RERUNS {
             let again = run_tests(sandbox, task, Some(std::slice::from_ref(name)), log)?;
-            let passed = again.get(name) == Some(&TestState::Passed);
+            let passed = again.results.get(name) == Some(&TestState::Passed);
             event(
                 log,
                 "check_rerun",
@@ -394,7 +433,7 @@ fn check(
     Ok(check)
 }
 
-fn describe(state: &TestState) -> String {
+pub fn describe(state: &TestState) -> String {
     match state {
         TestState::Passed => "passed".to_owned(),
         TestState::Failed(why) => format!("failed: {why}"),
@@ -402,15 +441,29 @@ fn describe(state: &TestState) -> String {
     }
 }
 
+/// What one run of the tests gave.
+#[derive(Debug)]
+pub struct Ran {
+    pub results: BTreeMap<String, TestState>,
+    /// For each command that gave no results at all, why: usually the
+    /// compiler's messages, since gbuild builds a test program as it runs it.
+    pub problems: Vec<String>,
+}
+
 /// Runs every test, or only the named ones, and reads the results from the
 /// tests' log files.
-fn run_tests(
+///
+/// # Errors
+///
+/// As for [`apply`].
+pub fn run_tests(
     sandbox: &mut Sandbox,
     task: &Task,
     only: Option<&[String]>,
     log: &mut EventLog,
-) -> Result<BTreeMap<String, TestState>, String> {
+) -> Result<Ran, String> {
     let mut found = BTreeMap::new();
+    let mut problems = Vec::new();
     let mut texts = Vec::new();
     for step in testing::steps(task, Who::Check { only }) {
         let outcome = sandbox.run(&step.argv, Kind::Build, log)?;
@@ -421,7 +474,15 @@ fn run_tests(
         if read.stdout_cut {
             event(log, "check_log_cut", json!({"bytes": MAX_LOG}))?;
         }
-        testing::merge(&mut found, testing::read(task, text.as_deref(), &outcome));
+        let results = testing::read(task, text.as_deref(), &outcome);
+        if results.is_empty() {
+            problems.push(format!(
+                "no test results from {}: {}",
+                step.log,
+                compiler_messages(&outcome.output)
+            ));
+        }
+        testing::merge(&mut found, results);
         texts.extend(text);
     }
     let only = only.map(|names| names.join("|"));
@@ -434,7 +495,10 @@ fn run_tests(
         }),
     )?;
     log_failures(sandbox, task, only.as_deref(), &found, &texts, log)?;
-    Ok(found)
+    Ok(Ran {
+        results: found,
+        problems,
+    })
 }
 
 /// Logs the own output of the tests that didn't pass. For CTest it comes from

@@ -10,7 +10,7 @@ Quarry is divided into named parts. Each has one job, lives in its own crate und
 | [`task`](../crates/task/README.md) | The task definition: `task.json`, its source, hidden test, limits, protected paths | |
 | [`assay`](../crates/assay/README.md) | Judging a diff: the final check, test results, the cheating scan | |
 | [`mason`](../crates/mason/README.md) | The agent: its loop, tools, edits, stuck detection and prompts | `quarry agent` |
-| [`foreman`](../crates/foreman/README.md) | Running work: one task, a recheck, the queue, the session check, status and results | `quarry task`, `quarry queue` |
+| [`foreman`](../crates/foreman/README.md) | Running work: one task, a recheck, the queue, admitting tasks, the session check, status and results | `quarry task`, `quarry queue` |
 | [`ledger`](../crates/ledger/README.md) | The record: event log, export, the build's commit and release, safe display of untrusted text | |
 
 [`quarry`](../crates/quarry/README.md) is the binary; it only reads the command line. [`testkit`](../crates/testkit/README.md) holds helpers for tests. `survey`, the Stage 6 benchmark, joins when that stage starts.
@@ -54,6 +54,8 @@ What `quarry task run` does, and which part does each step:
 6. **foreman** writes the report, and **ledger** exports the log, diff and report for the maintainer.
 
 The queue (`quarry queue run`) repeats this for each task, up to four at once, each in its own slot and its own process. Rechecks (`quarry task recheck`) run steps 1 and 5 only.
+
+Before any of this, `quarry task admit` makes a task from one of the project's past fixes. It runs the project's own code in `pit`'s container, and `assay` judges whether the task is fair.
 
 ## Scripts
 
