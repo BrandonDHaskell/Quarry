@@ -53,6 +53,7 @@ Work in this order.
 - [ ] Confirm `search` leaves out build output and finishes within its time limit.
 - [ ] Protect the module's tests and the files that list them. The final check restores all original tests.
 - [ ] For the final check, start from a fresh copy of the finished build and rebuild what changed, as the design says. A full build takes too long.
+- [ ] Show each agent's steps while it works. Its progress file reaches the export folder only when the run ends, which is too late for runs of hours. Export it during the run, with control codes removed since it holds text Qwen wrote, and add a pane for each agent to `scripts/foreman/watch.sh`.
 
 **4. Prepare and run the task**
 - [ ] Add a command that prepares a task from one past LibreOffice fix and a prepared version. It separates the fix from its test, then accepts the task only if:
