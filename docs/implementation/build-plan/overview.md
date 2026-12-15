@@ -2,6 +2,8 @@
 
 This is the order for building Quarry. The goal of the early stages is a working, sandboxed coding agent. Benchmarking comes last.
 
+**Where it's heading** (the maintainer's direction, December 14, 2026): agents working inside a CI/CD pipeline, set up for a project's language and rules. Agents propose fixes, fixed checks outside their control judge them, and a person approves. Agents don't run the pipeline or approve their own work. What comes first is Quarry working well and producing purposeful fixes; submitting them to open-source projects comes second.
+
 ## Stages
 
 | Stage | In brief | Status |
@@ -40,6 +42,15 @@ Stage 6 is the least certain, and splits into a document per part when its work 
 ## Decisions to come back to
 
 - [ ] **Experiment schedule:** run Stage 6's experiment around the clock or only at night? The maintainer decides in Stage 6C, once real trials have been timed.
+
+## Proposed next steps
+
+Not approved or scheduled yet. Each needs its own plan.
+
+- [ ] **A CI failure becomes a task:** a failing CI run on one of the maintainer's own projects is turned into a Quarry task, and the result comes back as a draft pull request. A new bug has no hidden test, so this needs a trusted way to get one, and a decision on how patches leave the sandbox.
+- [ ] **A second language:** `polyfetch`'s Go client, which does the same job as its C++ one.
+- [ ] **Project rules:** a file per project with rules Quarry enforces, measures it reports, and guidance a person judges.
+- [ ] **Firefox:** the second large project, and the likely place to submit fixes, because its AI policy allows them (see [Stage 6F](stage-6-benchmark.md#6f-prepare-for-real-contributions)). It adds several languages and GoogleTest.
 
 ## After all stages are complete
 

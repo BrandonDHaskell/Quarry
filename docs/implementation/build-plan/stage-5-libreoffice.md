@@ -96,7 +96,7 @@ Filled in on December 14, 2026, from LibreOffice's source at the base version (`
 - `make` compares file times, so every copy must keep them exactly. `tar`'s default format drops fractions of a second, so the copy to `quarry` uses its `posix` format. The check is that a build in each slot's copy does nothing.
 
 **Teaching the harness**
-- **A build system setting** in `task.json`: `cmake` (the default, so existing tasks don't change) or `gbuild`. The agent's `run_tests` and the final check each call CTest themselves today; both will use one shared piece of code in `assay` for either system.
+- **One interface for building and testing,** with two versions: `cmake` (the default, so existing tasks don't change) and `gbuild`, chosen in `task.json`. The agent's `run_tests` and the final check each call CTest themselves today; both will use this interface, in `assay`. It isn't designed for other languages yet: two real versions will show what it needs.
 - **Test results.** Each test prints `[_RUN_____] Class::test` and `Class::test finished in: Nms`, to `workdir/CppunitTest/NAME.test.log`. The second line also appears for a test that failed, so a pass needs the finished line, no failure reported for that test, and a program that exits with 0. A test with no finished line counts as not run.
 - **One test alone:** `CPPUNIT_TEST_NAME`, which matches the end of a test's name. gbuild doesn't rerun a test that already passed, so its result file is deleted first.
 - **Sandbox limits per task.** Memory, CPUs and build time are fixed in the code today (8 GB, 4 CPUs, 10 minutes). `task.json` gains them, with upper bounds.
@@ -160,7 +160,7 @@ Builds and tests are automated as far as possible. Either the maintainer or Clau
 
 If all three attempts fail, stop and review the logs with the maintainer. The harness may still be working correctly, with the task too hard for Qwen.
 
-Nothing is sent to the LibreOffice project in this stage.
+Nothing is sent to the LibreOffice project, in this stage or as a result of it. LibreOffice is where Quarry proves itself on a large codebase. Its AI policy asks for permission, based on earlier contributions, before any AI-assisted patch, so fixes to submit are planned for Firefox instead (see [Stage 6F](stage-6-benchmark.md#6f-prepare-for-real-contributions)).
 
 ## Not in this stage
 
@@ -179,3 +179,4 @@ Nothing is sent to the LibreOffice project in this stage.
   - Since August, 231 fixes changed one or two source files along with a C++ test, so there are plenty of future tasks.
 - **Possible head start:** Qwen may have seen the fix in training. That's fine here, but benchmark tasks need to account for it.
 - **Order changed, December 14, 2026:** the harness work can be tested on a stand-in project, so it doesn't wait for the full build. The work items above keep their numbers; "Order of work" says what is built when.
+- **LibreOffice before Firefox, December 14, 2026:** the maintainer plans to submit fixes to open-source projects, but puts Quarry working well first, and has reservations about LibreOffice's AI policy. LibreOffice stays first because it has 683 separate test programs, so a fix rebuilds and tests one module, while Firefox's C++ tests relink a second copy of its main library. Neither has been timed yet.
