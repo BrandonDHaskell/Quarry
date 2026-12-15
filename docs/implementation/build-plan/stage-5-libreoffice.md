@@ -51,7 +51,7 @@ Work in this order.
 - [x] Support CppUnit: run one test program or one test, and list what passed and failed. Finding no tests counts as a failure.
 - [x] Set up the environment LibreOffice's tests expect, including running without a display.
 - [x] Confirm `search` leaves out build output and finishes within its time limit.
-- [ ] Protect the module's tests and the files that list them. The final check restores all original tests.
+- [x] Protect the module's tests and the files that list them. The final check restores all original tests.
 - [x] For the final check, start from a fresh copy of the finished build and rebuild what changed, as the design says. A full build takes too long.
 - [x] Show each agent's steps while it works. Its progress file reaches the export folder only when the run ends, which is too late for runs of hours. Export it during the run, with control codes removed since it holds text Qwen wrote, and add a pane for each agent to `scripts/foreman/watch.sh`.
 
@@ -61,10 +61,10 @@ Work in this order.
   - the module's other tests pass both times
   - six runs of each all agree
 - [x] Make it say why it rejected a task, and leave nothing behind when it does.
-- [ ] Use it to prepare both bugs. Keep each fix and hidden test away from Qwen.
+- [x] Use it to prepare both bugs. Keep each fix and hidden test away from Qwen.
 - [x] Draft Qwen's instructions, and have the maintainer check they don't give away the fix.
 - [x] Set the limits from the measurements below.
-- [ ] Rerun the sandbox checks with the new image, and pass Stage 3's safety gate again.
+- [x] Rerun the sandbox checks with the new image, and pass Stage 3's safety gate again.
 - [ ] Let Qwen make up to three attempts, one at a time.
 
 **5. Add `symbol`**
@@ -214,6 +214,12 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - LibreOffice's own fix for the first bug, replayed, got `verified_success` in 1 min 10 s.
   - In that run, a text search of the whole source took 0.3 s and returned no build output.
   - The wrong fix, running beside it, ended in `harness_error` before its final check. Podman killed the agent's container but reported that it "did not die within timeout", and Quarry gave up; it was gone within about 8 s. The other agent was making its diff on the same disk, which probably slowed it, but the logs can't show that. Quarry now repeats the stop for up to a minute, and still makes no diff until Podman says the container has stopped.
+- **Second run as `quarry`, the same day,** release `stage5-part5-2`, with the longer wait:
+  - The checklist passed again, with 0 failures.
+  - Both known answers were right, run side by side: LibreOffice's own fix got `verified_success` in 1 min 14 s, and the wrong fix got `failed` in 1 min 39 s. The hidden test caught it, with the same 49,152 of 100,000 bytes as the old code.
+  - Nothing the agent was given, in either run, named the hidden test.
+  - The logs don't record how long a stop takes, so they can't show whether the longer wait was needed this time.
+  - This is also Stage 3's safety gate, passed with the new image: the checklist, then the known fix replayed, on the same release. Stopping the desktop before Qwen runs is part of part 6.
 - **Quarry's diff, December 15, 2026:** 18 s on the finished build, with 8 CPUs. It's made once, at the end of a run, so it stays as it is. It showed an edited, added, deleted and re-permissioned file, and nothing else.
 - **What the diff check found:** every build writes `external/tarballs/fetch.log`, so a task lists that folder as build output too. The diff also left out every folder named `build`, which suits CMake, but LibreOffice has nine source files in such folders. For gbuild it now leaves out only what the task lists.
 - **`quarry task admit`, December 15, 2026:**
