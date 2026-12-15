@@ -39,6 +39,8 @@ task options:
     --out, --slot, --slot-number, --plain-source and --export as above, and
     --known-diffs   people wrote the diffs, not Qwen: record the session
                     state but don't refuse to start
+    --expect FILE   an answer key: each diff's file name and the verdict it
+                    must get; exits with 1 on any other verdict
   Verdicts as for run, plus does_not_apply for a diff that no longer
   applies. Exits with 0 when every diff was rechecked, whatever the verdicts.";
 
@@ -80,6 +82,7 @@ fn parse_recheck(
     let mut plain = false;
     let mut export = None;
     let mut known = false;
+    let mut expect = None;
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
@@ -91,6 +94,7 @@ fn parse_recheck(
             "--plain-source" => plain = true,
             "--export" => export = Some(PathBuf::from(value()?)),
             "--known-diffs" => known = true,
+            "--expect" => expect = Some(PathBuf::from(value()?)),
             "-h" | "--help" => return Ok(None),
             _ => return Err(format!("unknown option: {arg}")),
         }
@@ -99,6 +103,13 @@ fn parse_recheck(
     if diffs.is_empty() {
         return Err("at least one --diff FILE is required".to_owned());
     }
+    let expect = expect
+        .map(|path| {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            assay::answer_key::AnswerKey::parse(&text)
+        })
+        .transpose()?;
     let state = pit::cli::state_dir()?;
     Ok(Some(recheck::Settings {
         task,
@@ -114,6 +125,7 @@ fn parse_recheck(
         } else {
             crate::session::Policy::Enforce
         },
+        expect,
     }))
 }
 
@@ -250,6 +262,28 @@ fn run_recheck(settings: &recheck::Settings) -> ExitCode {
         .iter()
         .filter(|r| r.verdict != Verdict::VerifiedSuccess)
         .count();
+    if let Some(key) = &settings.expect {
+        let wrong = recheck::grade(settings, &results);
+        eprintln!(
+            "answer key: {} of {} diff(s) got the expected verdict",
+            key.len() - wrong.len(),
+            key.len()
+        );
+        for m in &wrong {
+            eprintln!(
+                "  {}: expected {}, got {}",
+                m.diff,
+                recheck::verdict_text(m.expected),
+                recheck::verdict_text(m.got)
+            );
+        }
+        // An answer key checks the checker: a wrong verdict is a failure.
+        return if wrong.is_empty() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     if waiting > 0 {
         eprintln!(
             "{waiting} diff(s) no longer apply or pass: run their tasks again on the new commit."

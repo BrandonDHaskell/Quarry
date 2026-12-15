@@ -10,6 +10,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// How long one test may run in the final check, unless the task says.
+pub const DEFAULT_TEST_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_TEST_TIMEOUT_SECONDS: u64 = 3600;
+
 /// Largest hidden test file accepted, and most files.
 const MAX_HIDDEN_FILE: u64 = 1024 * 1024;
 const MAX_HIDDEN_FILES: usize = 100;
@@ -30,6 +34,8 @@ struct TaskFile {
     #[serde(default)]
     limits: LimitOverrides,
     hidden: Option<HiddenFile>,
+    /// One test's time limit in the final check, in seconds.
+    test_timeout_seconds: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -71,6 +77,9 @@ pub struct Task {
     pub protected: Vec<String>,
     pub limits: Limits,
     pub hidden: Option<Hidden>,
+    /// How long one test may run in the final check: a hung test then fails
+    /// as itself, instead of the whole check reaching its build limit.
+    pub test_timeout: Duration,
 }
 
 #[derive(Debug, Clone)]
@@ -170,6 +179,15 @@ impl Task {
         if let Some(n) = o.cpu_minutes {
             limits.tool_cpu = Duration::from_secs(n.saturating_mul(60));
         }
+        let test_timeout = match f.test_timeout_seconds {
+            None => DEFAULT_TEST_TIMEOUT,
+            Some(n @ 1..=MAX_TEST_TIMEOUT_SECONDS) => Duration::from_secs(n),
+            Some(n) => {
+                return Err(format!(
+                    "test_timeout_seconds must be 1 to {MAX_TEST_TIMEOUT_SECONDS}, not {n}"
+                ));
+            }
+        };
         let hidden = f.hidden.map(load_hidden).transpose()?;
         if let Some(h) = &hidden
             && h.tests.iter().any(|t| f.expected_tests.contains(t))
@@ -187,6 +205,7 @@ impl Task {
             protected: f.protected,
             limits,
             hidden,
+            test_timeout,
         })
     }
 
@@ -231,6 +250,7 @@ impl Task {
             "expected_tests": self.expected_tests,
             "protected": self.protected,
             "tool_cpu_seconds": self.limits.tool_cpu.as_secs_f64(),
+            "test_timeout_seconds": self.test_timeout.as_secs(),
             "hidden": self.hidden.as_ref().map(|h| json!({
                 "dir": h.dir,
                 "files": h.files.iter().map(|(n, b)| json!({"name": n, "bytes": b.len()})).collect::<Vec<_>>(),
@@ -423,10 +443,19 @@ mod tests {
     }
 
     #[test]
+    fn a_test_time_limit_has_a_default_and_can_be_set() {
+        assert_eq!(check(&file("")).unwrap().test_timeout, DEFAULT_TEST_TIMEOUT);
+        let t = check(&file(r#", "test_timeout_seconds": 5"#)).unwrap();
+        assert_eq!(t.test_timeout, Duration::from_secs(5));
+    }
+
+    #[test]
     fn refuses_unsafe_or_malformed_tasks() {
         for (extra, wanted) in [
             (r#", "x": 1"#, "unknown field"),
             (r#", "limits": {"max_steps": 1}"#, "unknown field"),
+            (r#", "test_timeout_seconds": 0"#, "test_timeout_seconds"),
+            (r#", "test_timeout_seconds": 3601"#, "test_timeout_seconds"),
         ] {
             assert!(check(&file(extra)).unwrap_err().contains(wanted), "{extra}");
         }

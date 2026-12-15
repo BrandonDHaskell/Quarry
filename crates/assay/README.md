@@ -6,8 +6,10 @@ Whether a diff is a fix. Nothing here depends on the agent that wrote it.
 - `results.rs`: reading compiler messages, CTest's results and each test's output.
 - `gaming.rs`: the cheating scan, a few text rules for weakened, skipped or test-detecting code. Its flags are logged and never shown to the model.
 - `measure.rs`: measuring a diff.
+- `claims.rs`: the agent's claim (finishing) against the verdict, and whether its own tests passed after its last edit.
+- `answer_key.rs`: an answer key, the verdict each known diff must get, which `quarry task recheck --expect` grades against.
 
-Coming next: comparing the agent's claims with the verdict, an answer key for each task, extra tests of behaviour beyond the task's own, and a line on what a diff changed beyond the bug.
+Coming next: extra tests of behaviour beyond the task's own, and a line on what a diff changed beyond the bug.
 
 **Uses:** `pit`, `task`, `ledger`.
 

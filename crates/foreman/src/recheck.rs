@@ -16,6 +16,7 @@ use std::time::SystemTime;
 
 use serde_json::json;
 
+use assay::answer_key::{AnswerKey, Mismatch};
 use assay::measure::changed_lines;
 use assay::{Verdict, gaming, verify};
 use ledger::record::{export, write_private};
@@ -39,6 +40,8 @@ pub struct Settings {
     /// The diffs' code runs in the check, so the session rules apply unless
     /// people, not Qwen, wrote them.
     pub session: session::Policy,
+    /// The verdict each diff must get, by file name, to check the checker.
+    pub expect: Option<AnswerKey>,
 }
 
 /// What one recheck found.
@@ -52,6 +55,32 @@ pub struct Rechecked {
     pub exported: Option<PathBuf>,
 }
 
+/// The diffs' file names, which an answer key lists them by.
+fn diff_names(diffs: &[PathBuf]) -> Vec<String> {
+    diffs
+        .iter()
+        .map(|d| {
+            d.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The rechecks whose verdict isn't the answer key's; none without a key.
+pub fn grade(s: &Settings, results: &[Rechecked]) -> Vec<Mismatch> {
+    let Some(key) = &s.expect else {
+        return Vec::new();
+    };
+    let names = diff_names(&results.iter().map(|r| r.diff.clone()).collect::<Vec<_>>());
+    key.grade(
+        names
+            .iter()
+            .map(String::as_str)
+            .zip(results.iter().map(|r| r.verdict)),
+    )
+}
+
 /// Rechecks each diff in its own fresh container.
 ///
 /// # Errors
@@ -62,6 +91,9 @@ pub struct Rechecked {
 pub fn run(s: &Settings, progress: &mut dyn Write) -> Result<Vec<Rechecked>, String> {
     if s.diffs.is_empty() {
         return Err("no diffs to recheck".to_owned());
+    }
+    if let Some(key) = &s.expect {
+        key.covers(&diff_names(&s.diffs))?;
     }
     refuse_quarry(&s.task.source)?;
     let slot = pit::slots::Slot::new(s.slot_number, &s.slot, &s.task.source)?;

@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::results::{self, TestState};
@@ -25,7 +25,7 @@ const LAST_TEST_LOG: &str = "Testing/Temporary/LastTest.log";
 const MAX_TEST_OUTPUT: usize = 16 * 1024;
 const MAX_FAILURES_LOGGED: usize = 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
     VerifiedSuccess,
@@ -307,9 +307,17 @@ fn ctest(
     only: Option<&str>,
     log: &mut EventLog,
 ) -> Result<BTreeMap<String, TestState>, String> {
-    let mut argv: Vec<String> = ["ctest", "--test-dir", &task.test_dir, "--no-tests=error"]
-        .map(String::from)
-        .to_vec();
+    let timeout = task.test_timeout.as_secs().to_string();
+    let mut argv: Vec<String> = [
+        "ctest",
+        "--test-dir",
+        &task.test_dir,
+        "--no-tests=error",
+        "--timeout",
+        &timeout,
+    ]
+    .map(String::from)
+    .to_vec();
     if let Some(name) = only {
         // Names are checked to be plain when the task loads.
         argv.extend(["-R".to_owned(), format!("^{name}$")]);

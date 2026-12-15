@@ -3,7 +3,7 @@
 # diffs for a task are checked again against that commit, each in a fresh
 # container (quarry task recheck). Run as the maintainer.
 #
-#   scripts/foreman/stage-recheck.sh TASK_FOLDER NAME COMMIT [--known] DIFF...
+#   scripts/foreman/stage-recheck.sh TASK_FOLDER NAME COMMIT [--known] [--expect FILE] DIFF...
 #
 # TASK_FOLDER is the task's private folder, as for stage-task.sh. COMMIT is
 # the full ID of the commit with the accepted change; it must already be in
@@ -12,7 +12,10 @@
 # /home/quarry-export/runs/TASK/RUN/RUN.diff) go in its rechecks/ folder.
 # --known says people wrote the diffs, not Qwen, so the session rules only
 # record the desktop's state; without it, a recheck refuses to start while
-# the desktop is up, as a run that uses Qwen does.
+# the desktop is up, as a run that uses Qwen does. --expect gives an answer
+# key: each diff's file name and the verdict it must get (an answer key
+# checks the checker, so its diffs are known ones). The recheck then fails
+# on any other verdict.
 #
 # Then: sudo systemctl start quarry-task@NAME. Each diff's log, copy and
 # report go to /home/quarry-export/runs/TASK/RUN, with "kind": "recheck".
@@ -20,16 +23,24 @@
 # automatically, so run its task again on the new commit.
 set -euo pipefail
 
-usage="usage: stage-recheck.sh TASK_FOLDER NAME COMMIT [--known] DIFF..."
+usage="usage: stage-recheck.sh TASK_FOLDER NAME COMMIT [--known] [--expect FILE] DIFF..."
 from=${1:?$usage}
 name=${2:?$usage}
 commit=${3:?$usage}
 shift 3
 known=
-if [ "${1:-}" = --known ]; then
-  known=1
+expect=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --known) known=1 ;;
+    --expect)
+      [ $# -ge 2 ] || { echo "$usage" >&2; exit 1; }
+      expect=$2
+      shift ;;
+    *) break ;;
+  esac
   shift
-fi
+done
 [ $# -gt 0 ] || { echo "$usage" >&2; exit 1; }
 
 die() { echo "stage-recheck.sh: $*" >&2; exit 1; }
@@ -59,5 +70,9 @@ for diff in "$@"; do
   cp "$diff" "$work/rechecks/$base"
 done
 [ -z "$known" ] || touch "$work/known-diffs"
+if [ -n "$expect" ]; then
+  [ -f "$expect" ] || die "no such answer key: $expect"
+  cp "$expect" "$work/expected"
+fi
 
 "$(dirname "$(readlink -f "$0")")/stage-task.sh" "$work" "$name"
