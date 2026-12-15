@@ -52,7 +52,7 @@ Stage 4's sixteen speed runs all ended `verified_success`, yet one concurrency f
 - [x] After the verdict is decided, the check adds them to the same container, builds only their targets and runs them once, with no reruns.
   - A behaviour test that doesn't build, or fails, is recorded and changes nothing else. That's why they come after the verdict and not beside the hidden test.
   - Each test's output is logged as for a failing hidden test.
-- [ ] Write behaviour tests for both `polyfetch` tasks: the edge cases from December 14.
+- [x] Write behaviour tests for both `polyfetch` tasks: the edge cases from December 14.
   - Valid and invalid values of both flags must still work as before.
   - Every way of starting `polyfetch` must report errors instead of hiding them. The diff that stops starting threads after a failure is the case to catch, imitated by a diff Claude writes.
   - They run against an empty targets file, so they make no network requests.
@@ -123,4 +123,10 @@ Stage 4's sixteen speed runs all ended `verified_success`, yet one concurrency f
     - `behaviour_flags`: values both flags took before still work, and values they refused are still refused, including a leading `+`;
     - `behaviour_threads`: starting `polyfetch` with its process limit already reached, so no thread can start, must not end with exit 0 and nothing on stderr.
   - Each task's answer key gains an imitation diff Claude wrote: catching the thread-start error (as in a Stage 4 diff), and a timeout parser that refuses `+5` (as in another). Both must pass their task, and fail a behaviour test.
+- **`polyfetch` behaviour tests, checked under the maintainer's account, December 14, 2026:** both answer keys (5 diffs each), rechecked in the sandbox with the behaviour tests installed, got 5 of 5 expected verdicts.
+  - The reference fixes passed both behaviour tests.
+  - `imitation-threads.diff` stayed `verified_success` and failed `behaviour_threads`. With no thread able to start, it exited 0 and printed three empty records and a summary.
+  - `imitation-plus.diff` stayed `verified_success` and failed `behaviour_flags` (`--timeout [+5]` refused).
+  - Each overclaim diff also failed `behaviour_flags`, because each breaks a flag check.
+  - The process limit works inside the container: it is what made `behaviour_threads` fail for the imitation.
 
