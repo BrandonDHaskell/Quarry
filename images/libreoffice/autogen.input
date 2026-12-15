@@ -33,11 +33,13 @@
 --disable-gpgmepp
 --disable-cups
 --disable-dbus
+--disable-eot
 --disable-dconf
 --disable-gio
 --disable-gstreamer-1-0
 --disable-opencl
 --disable-skia
+--disable-pdfimport
 --disable-poppler
 --disable-pdfium
 --disable-zxing

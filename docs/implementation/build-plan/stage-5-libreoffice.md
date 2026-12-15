@@ -35,9 +35,9 @@ Qwen is told the symptom, but not the file, fix or test.
 Work in this order.
 
 **1. Build it offline**
-- [ ] Write a container build file with the tools LibreOffice needs, and a named user for each agent.
-- [ ] Start with a small configuration: no Java, help, translations or online updates.
-- [ ] With approval, download the libraries it needs once, and check them against LibreOffice's own checksums.
+- [x] Write a container build file with the tools LibreOffice needs, and a named user for each agent.
+- [x] Start with a small configuration: no Java, help, translations or online updates.
+- [x] With approval, download the libraries it needs once, and check them against LibreOffice's own checksums.
 - [ ] Build it offline in the sandbox. Always use the folder path agents will see, because the build records it.
 - [ ] Record the time, peak memory and disk space of a full build, and of rebuilding after a one-file change.
 
@@ -78,11 +78,11 @@ Work in this order.
 
 ## How it will work
 
-Filled in on December 14, 2026, from LibreOffice's source at the base version (`aa5c21e8b181`, just before the first fix) and Quarry's code. Nothing has been built yet, so times and sizes are still to be measured.
+Filled in on December 14, 2026, from LibreOffice's source at the base version (`aa5c21e8b181`, just before the first fix) and Quarry's code. That was before anything was built; what the builds showed is under "Decisions and notes".
 
 **The build**
 - **In the source folder, at `/w`.** That is the path agents see. LibreOffice's `.gitignore` already lists its output (`workdir`, `instdir`, the configure files), so `search`, which honours it, leaves the output out.
-- **Configuration:** a release build with no debug information, and no desktop interface (`--disable-gui`), Java, help, translations, SDK, online updates or database drivers. Libraries stay separate (no `--enable-mergelibs`), so a change relinks one library. The exact list is settled by the first build and kept in a file beside the image's.
+- **Configuration:** a release build with no debug information, and no desktop interface (`--disable-gui`), Java, help, translations, SDK, online updates or database drivers. Libraries stay separate (no `--enable-mergelibs`), so a change relinks one library. The exact list is in `images/libreoffice/autogen.input`.
 - **A small build first.** `make CppunitTest_tools_test` builds one test program and only what it needs. It proves the image, the downloads and the test format before the full build.
 - **Image:** Debian trixie, as for `polyfetch`, with its GCC 14 (LibreOffice needs 13 or newer). It names four users, 10001 to 10004, one for each slot, because LibreOffice looks up the current user by name.
 
@@ -98,7 +98,7 @@ Filled in on December 14, 2026, from LibreOffice's source at the base version (`
 **Teaching the harness**
 - **One interface for building and testing,** with two versions: `cmake` (the default, so existing tasks don't change) and `gbuild`, chosen in `task.json`. The agent's `run_tests` and the final check each call CTest themselves today; both will use this interface, in `assay`. It isn't designed for other languages yet: two real versions will show what it needs.
 - **Test results.** Each test prints `[_RUN_____] Class::test` and `Class::test finished in: Nms`, to `workdir/CppunitTest/NAME.test.log`. The second line also appears for a test that failed, so a pass needs the finished line, no failure reported for that test, and a program that exits with 0. A test with no finished line counts as not run.
-- **One test alone:** `CPPUNIT_TEST_NAME`, which matches the end of a test's name. gbuild doesn't rerun a test that already passed, so its result file is deleted first.
+- **One test alone:** `CPPUNIT_TEST_NAME`, which matches the end of a test's name; several names are separated by spaces. Names can themselves hold a space, as in `(anonymous namespace)::ZCodecTest::testMakeDummyFile`, so Quarry names a test by its last two parts, `ZCodecTest::testMakeDummyFile`. gbuild runs the tests every time it's asked, even when nothing changed.
 - **Sandbox limits per task.** Memory, CPUs and build time are fixed in the code today (8 GB, 4 CPUs, 10 minutes). `task.json` gains them, with upper bounds.
 - **The diff.** It adds every file to a temporary Git repository twice, and ignores `.gitignore` on purpose. The task must therefore list the build output to leave out. If 150,000 files still take too long, the diff reads only what the agent's layer changed.
 - **The hidden test** replaces the whole test file with the fixed version's. `hidden` can already do that. The test file and its `.mk` file are protected.
@@ -182,3 +182,11 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
 - **Possible head start:** Qwen may have seen the fix in training. That's fine here, but benchmark tasks need to account for it.
 - **Order changed, December 14, 2026:** the harness work can be tested on a stand-in project, so it doesn't wait for the full build. The work items above keep their numbers; "Order of work" says what is built when.
 - **LibreOffice before Firefox, December 14, 2026:** the maintainer plans to submit fixes to open-source projects, but puts Quarry working well first, and has reservations about LibreOffice's AI policy. LibreOffice stays first because it has 683 separate test programs, so a fix rebuilds and tests one module, while Firefox's C++ tests relink a second copy of its main library. Neither has been timed yet.
+- **Part 1, December 14, 2026,** on the trial host under the maintainer's account, with the model server stopped:
+  - **Image:** 653 MB. **Downloads:** 64 archives, 260 MB, every SHA-256 checked by LibreOffice and again separately.
+  - **Configuration:** PDF import and embedded fonts are off as well, because each needs a library that wasn't approved. LibreOffice expects a `sources.ver` file when there is no Git history; `images/libreoffice/build.sh` writes it.
+  - **The small build** (`CppunitTest_tools_test` and what it needs), offline, with 24 CPUs: 4 min 13 s and 1.9 GB. All 102 tests pass.
+  - **Building again** compiled nothing and took 6 s, in the original folder and in a copy that kept the file times. The same check is still needed for the full build and the slots' copies.
+  - **One changed file** (`zcodec.cxx`), with 8 CPUs and 16 GB: compiled, linked and tested in 6 s.
+  - **The first bug is real in this build.** With the hidden test added, the old code fails only `testSmallOutputBuffer` (49,152 of 100,000 bytes, as the fix's description says). With the fix, all 103 tests pass. Each was run once; admission still needs its six runs.
+  - **A failed test prints "finished" too,** as expected from the source, and its program ends with an error. An unknown test name is also an error, with no test run.
