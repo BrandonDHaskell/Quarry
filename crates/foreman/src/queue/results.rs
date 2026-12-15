@@ -108,6 +108,18 @@ pub fn render(jobs: &[Job]) -> String {
                      cheating pattern; the final diff doesn't\n",
                 );
             }
+            match &job.behaviour {
+                Some(b) if !b.built => {
+                    out.push_str("     behaviour tests: didn't build, so none ran\n");
+                }
+                Some(b) if !b.failed.is_empty() => {
+                    out.push_str(&format!(
+                        "     behaviour tests failed: {}\n",
+                        clean(&b.failed.join(", "))
+                    ));
+                }
+                _ => {}
+            }
             if job.checked == Some(false) {
                 out.push_str(
                     "     note: it finished without its own tests passing after its last edit\n",
@@ -178,7 +190,7 @@ fn outcome(job: &Job) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::state::DiffSize;
+    use super::super::state::{Behaviour, DiffSize};
     use super::*;
 
     fn done(folder: &str, attempt: u32, attempts: u32, verdict: &str, lines: u64) -> Job {
@@ -304,5 +316,31 @@ mod tests {
             !old.contains("claim") && !old.contains("its own tests"),
             "{old}"
         );
+    }
+
+    #[test]
+    fn lists_behaviour_test_failures_beside_passing_attempts() {
+        let mut gap = done("timeout", 1, 3, "verified_success", 2);
+        gap.behaviour = Some(Behaviour {
+            built: true,
+            failed: vec!["behaviour_threads".to_owned()],
+        });
+        let mut unbuilt = done("timeout", 2, 3, "verified_success", 3);
+        unbuilt.behaviour = Some(Behaviour {
+            built: false,
+            failed: vec!["behaviour_flags".to_owned()],
+        });
+        let mut fine = done("timeout", 3, 3, "verified_success", 4);
+        fine.behaviour = Some(Behaviour {
+            built: true,
+            failed: Vec::new(),
+        });
+        let text = render(&[gap, unbuilt, fine]);
+        assert!(
+            text.contains("behaviour tests failed: behaviour_threads"),
+            "{text}"
+        );
+        assert!(text.contains("behaviour tests: didn't build"), "{text}");
+        assert_eq!(text.matches("behaviour tests").count(), 2, "{text}");
     }
 }

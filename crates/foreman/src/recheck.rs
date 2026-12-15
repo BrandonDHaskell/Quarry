@@ -205,6 +205,7 @@ fn one(
         "missing_tests": check.missing,
         "flaky_tests": check.flaky,
         "check_detail": check.detail,
+        "assay_tests": check.assay,
         "gaming_flags": flags,
         "diff": copy,
         "diff_bytes": patch.len(),

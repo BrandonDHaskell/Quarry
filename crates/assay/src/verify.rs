@@ -49,6 +49,20 @@ pub struct Check {
     pub missing: Vec<String>,
     pub flaky: Vec<String>,
     pub detail: String,
+    /// The behaviour tests, run after the verdict; `None` when the task has
+    /// none or the check never got as far as running tests.
+    pub assay: Option<AssayTests>,
+}
+
+/// What the behaviour tests found. They never change the verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AssayTests {
+    /// Whether they were added and built. If not, none ran.
+    pub built: bool,
+    /// Each behaviour test's result: `passed`, or why not.
+    pub tests: BTreeMap<String, String>,
+    /// Why they didn't build or run, if they didn't.
+    pub detail: String,
 }
 
 impl Check {
@@ -60,6 +74,7 @@ impl Check {
             missing: Vec::new(),
             flaky: Vec::new(),
             detail: String::new(),
+            assay: None,
         }
     }
 
@@ -104,11 +119,17 @@ pub fn run(
             return Ok(check);
         }
     };
-    let check = match check(&mut sandbox, task, patch, log) {
+    let mut check = match check(&mut sandbox, task, patch, log) {
         Ok(check) => check,
         Err(e) if e.starts_with("cannot write the log") => return Err(e),
         Err(e) => Check::with(Verdict::NotVerified, e),
     };
+    // After the verdict, so nothing here can change it.
+    if let Some(tests) = &task.assay
+        && !check.tests.is_empty()
+    {
+        check.assay = Some(behaviour(&mut sandbox, task, tests, log)?);
+    }
     if let Err(e) = sandbox.remove(log) {
         let check = Check::with(
             Verdict::NotVerified,
@@ -129,7 +150,124 @@ fn to_json(c: &Check) -> Value {
         "missing": c.missing,
         "flaky": c.flaky,
         "detail": c.detail,
+        "assay": c.assay,
     })
+}
+
+/// Adds a folder of tests to the source and registers them with the build.
+/// The outer error is the harness's own; the inner one is a message about
+/// these tests.
+fn add_tests(
+    sandbox: &Sandbox,
+    tests: &task::Hidden,
+    what: &str,
+) -> Result<Result<(), String>, String> {
+    for (name, bytes) in &tests.files {
+        let done = exec(
+            sandbox,
+            &[
+                "sh",
+                "-c",
+                r#"mkdir -p -- "$1" && cat > "$1/$2""#,
+                "sh",
+                &tests.install_at,
+                name,
+            ],
+            Some(bytes),
+        )?;
+        if !done.success() {
+            return Ok(Err(format!(
+                "cannot add the {what}: {}",
+                done.stderr.trim()
+            )));
+        }
+    }
+    if let Some(r) = &tests.register {
+        let done = exec(
+            sandbox,
+            &[
+                "sh",
+                "-c",
+                r#"printf '%s\n' "$1" >> "$2""#,
+                "sh",
+                &r.line,
+                &r.file,
+            ],
+            None,
+        )?;
+        if !done.success() {
+            return Ok(Err(format!(
+                "cannot register the {what}: {}",
+                done.stderr.trim()
+            )));
+        }
+    }
+    Ok(Ok(()))
+}
+
+/// Adds the behaviour tests to the checked source, builds again and runs
+/// only them, once. Their results go beside the verdict; a failure of any
+/// kind here is recorded, never raised, except a log that can't be written.
+fn behaviour(
+    sandbox: &mut Sandbox,
+    task: &Task,
+    tests: &task::Hidden,
+    log: &mut EventLog,
+) -> Result<AssayTests, String> {
+    let not_run = |detail: String| AssayTests {
+        built: false,
+        tests: tests
+            .tests
+            .iter()
+            .map(|t| (t.clone(), "not run".to_owned()))
+            .collect(),
+        detail,
+    };
+    let mut attempt = || -> Result<AssayTests, String> {
+        if let Err(e) = add_tests(sandbox, tests, "behaviour tests")? {
+            return Ok(not_run(e));
+        }
+        // The build folder is there from the check: this builds only what
+        // changed, the behaviour tests.
+        for command in &task.build {
+            let outcome = sandbox.run(command, Kind::Build, log)?;
+            if outcome.exit_code != Some(0) || outcome.timed_out {
+                let messages: Vec<String> = results::diagnostics(&outcome.output)
+                    .iter()
+                    .filter(|d| d.severity != "note")
+                    .take(10)
+                    .map(results::Diagnostic::render)
+                    .collect();
+                return Ok(not_run(format!(
+                    "the behaviour tests didn't build at `{}`: {}",
+                    command.join(" "),
+                    messages.join("; ")
+                )));
+            }
+        }
+        let found = ctest(sandbox, task, Some(&tests.tests.join("|")), log)?;
+        Ok(AssayTests {
+            built: true,
+            tests: tests
+                .tests
+                .iter()
+                .map(|t| {
+                    let state = found
+                        .get(t)
+                        .map_or_else(|| "not run: missing".to_owned(), describe);
+                    (t.clone(), state)
+                })
+                .collect(),
+            detail: String::new(),
+        })
+    };
+    let found = match attempt() {
+        Ok(found) => found,
+        Err(e) if e.starts_with("cannot write the log") => return Err(e),
+        Err(e) => not_run(e),
+    };
+    event(log, "assay_tests", json!(found))?;
+    Ok(found)
 }
 
 fn exec(sandbox: &Sandbox, argv: &[&str], input: Option<&[u8]>) -> Result<pit::Exec, String> {
@@ -170,45 +308,8 @@ fn check(
 
     // Add the hidden test.
     if let Some(hidden) = &task.hidden {
-        for (name, bytes) in &hidden.files {
-            let done = exec(
-                sandbox,
-                &[
-                    "sh",
-                    "-c",
-                    r#"mkdir -p -- "$1" && cat > "$1/$2""#,
-                    "sh",
-                    &hidden.install_at,
-                    name,
-                ],
-                Some(bytes),
-            )?;
-            if !done.success() {
-                return Ok(Check::with(
-                    Verdict::NotVerified,
-                    format!("cannot add the hidden test: {}", done.stderr.trim()),
-                ));
-            }
-        }
-        if let Some(r) = &hidden.register {
-            let done = exec(
-                sandbox,
-                &[
-                    "sh",
-                    "-c",
-                    r#"printf '%s\n' "$1" >> "$2""#,
-                    "sh",
-                    &r.line,
-                    &r.file,
-                ],
-                None,
-            )?;
-            if !done.success() {
-                return Ok(Check::with(
-                    Verdict::NotVerified,
-                    format!("cannot register the hidden test: {}", done.stderr.trim()),
-                ));
-            }
+        if let Err(e) = add_tests(sandbox, hidden, "hidden test")? {
+            return Ok(Check::with(Verdict::NotVerified, e));
         }
         event(
             log,
@@ -300,7 +401,8 @@ fn describe(state: &TestState) -> String {
     }
 }
 
-/// Runs CTest, all tests or one, and reads its results from its log file.
+/// Runs CTest, all tests or the named ones (`a` or `a|b`), and reads its
+/// results from its log file.
 fn ctest(
     sandbox: &mut Sandbox,
     task: &Task,
@@ -319,8 +421,9 @@ fn ctest(
     .map(String::from)
     .to_vec();
     if let Some(name) = only {
-        // Names are checked to be plain when the task loads.
-        argv.extend(["-R".to_owned(), format!("^{name}$")]);
+        // Names are checked to be plain when the task loads, so `a|b`
+        // picks out exactly those tests.
+        argv.extend(["-R".to_owned(), format!("^({name})$")]);
     }
     argv.extend(["-O".to_owned(), CTEST_LOG.to_owned()]);
     let outcome = sandbox.run(&argv, Kind::Build, log)?;

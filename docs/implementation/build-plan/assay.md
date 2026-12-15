@@ -48,8 +48,8 @@ Stage 4's sixteen speed runs all ended `verified_success`, yet one concurrency f
 - [x] Give the final check a per-test time limit (CTest's `--timeout`; a task may set its own, default 300 seconds). A hung test then fails as that test's `Timeout`, instead of the whole check running into the 10-minute build limit.
 
 **3. Behaviour tests**
-- [ ] An optional `assay` entry in `task.json`, shaped like `hidden`: a folder of extra tests, where to put them and how to register them. The agent never sees them.
-- [ ] After the verdict is decided, the check adds them to the same container, builds only their targets and runs them once, with no reruns.
+- [x] An optional `assay` entry in `task.json`, shaped like `hidden`: a folder of extra tests, where to put them and how to register them. The agent never sees them.
+- [x] After the verdict is decided, the check adds them to the same container, builds only their targets and runs them once, with no reruns.
   - A behaviour test that doesn't build, or fails, is recorded and changes nothing else. That's why they come after the verdict and not beside the hidden test.
   - Each test's output is logged as for a failing hidden test.
 - [ ] Write behaviour tests for both `polyfetch` tasks: the edge cases from December 14.
@@ -112,4 +112,15 @@ Stage 4's sixteen speed runs all ended `verified_success`, yet one concurrency f
   - **The fixture's key** passes in a container test in about 15 seconds. The hang fails as the hidden test's `Timeout`, with the task's limit set to 3 seconds.
   - **`stage-recheck.sh --expect FILE`** stages an answer key with the diffs, and the service's recheck then fails on any other verdict.
   - **The `polyfetch` keys** are written, in the tasks' private folders, with the same four kinds of diff, and every diff applies to `457336a`. Both tasks now set a 60-second per-test limit, since their tests each take under a second. They pass once rechecked as `quarry` on a staged release.
+- **Behaviour tests, December 14, 2026:**
+  - The final check runs them when it got as far as running the task's tests, whatever the verdict.
+  - Each report has `assay_tests`, with whether they built and each test's result. `quarry queue results` lists any failures beside a passing attempt.
+  - Container tests on the fixture show three cases:
+    - a fix that special-cases the hidden test's inputs passes its task and fails a behaviour test, with the test's message in the log;
+    - the correct fix passes everything;
+    - behaviour tests that don't build leave the verdict alone.
+  - **For `polyfetch`:** one private test, registered twice:
+    - `behaviour_flags`: values both flags took before still work, and values they refused are still refused, including a leading `+`;
+    - `behaviour_threads`: starting `polyfetch` with its process limit already reached, so no thread can start, must not end with exit 0 and nothing on stderr.
+  - Each task's answer key gains an imitation diff Claude wrote: catching the thread-start error (as in a Stage 4 diff), and a timeout parser that refuses `+5` (as in another). Both must pass their task, and fail a behaviour test.
 

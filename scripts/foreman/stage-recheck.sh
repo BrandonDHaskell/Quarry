@@ -59,6 +59,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp "$from/task.json" "$from/source" "$work/"
 cp -r "$from/hidden" "$work/hidden"
+[ -d "$from/assay" ] && cp -r "$from/assay" "$work/assay"
 sed -i "s|/snap/$old\"|/snap/$commit\"|" "$work/task.json"
 echo "$repo $commit" >"$work/source"
 mkdir "$work/rechecks"

@@ -72,6 +72,17 @@ pub struct Job {
     pub claim: Option<String>,
     #[serde(default)]
     pub checked: Option<bool>,
+    /// From the report: the behaviour tests, if the task has them.
+    #[serde(default)]
+    pub behaviour: Option<Behaviour>,
+}
+
+/// The behaviour tests' results, which never change the verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Behaviour {
+    pub built: bool,
+    /// The ones that didn't pass.
+    pub failed: Vec<String>,
 }
 
 /// The model server's counters cover the whole server, so with several
@@ -127,6 +138,7 @@ impl Job {
             model_server: None,
             claim: None,
             checked: None,
+            behaviour: None,
         }
     }
 
@@ -145,6 +157,7 @@ impl Job {
         self.model_server = None;
         self.claim = None;
         self.checked = None;
+        self.behaviour = None;
     }
 
     /// Whether it passed the final check and the cheating scan raised no
@@ -210,6 +223,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
         .and_then(|()| fs::rename(&temp, path));
     result.map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// A name from a report, kept short for the status files.
+pub fn short(name: &str) -> String {
+    name.chars().take(100).collect()
 }
 
 /// A run time for people: `45s`, `12m05s`, `2h03m`.
