@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
 use super::check::{self, Status};
+use super::slots::Slot;
 use super::{Config, Kind, Podman, Sandbox};
 use ledger::events::{self, EventLog};
 
@@ -16,6 +17,8 @@ sandbox options:
   quarry sandbox run --image IMAGE --source DIR [options] -- COMMAND [ARG...]
     --slot DIR        folder for the run's lock and writable layer
                       (default: $XDG_STATE_HOME/quarry/slots/0)
+    --slot-number N   run as slot N's user (0 to 3; default 0), on that slot's
+                      own copy of the source
     --protect PATH    keep PATH under the source read-only (repeatable)
     --exclude GLOB    leave matching paths out of the diff (repeatable;
                       default: **/build/**)
@@ -88,6 +91,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunOptions, Strin
     let mut image = None;
     let mut source = None;
     let mut slot = None;
+    let mut slot_number = 0;
     let mut protected = Vec::new();
     let mut exclude = Vec::new();
     let mut plain = false;
@@ -103,6 +107,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunOptions, Strin
             "--image" => image = Some(value()?),
             "--source" => source = Some(PathBuf::from(value()?)),
             "--slot" => slot = Some(PathBuf::from(value()?)),
+            "--slot-number" => slot_number = number::<u32>(&arg, &value()?)?,
             "--protect" => protected.push(PathBuf::from(value()?)),
             "--exclude" => exclude.push(value()?),
             "--plain-source" => plain = true,
@@ -125,7 +130,9 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<RunOptions, Strin
     }
     let state = state_dir()?;
     let slot = slot.unwrap_or_else(|| state.join("slots/0"));
-    let mut config = Config::new(&image, &source, &slot);
+    let slot = Slot::new(slot_number, &slot, &source)?;
+    let mut config = Config::new(&image, &slot.source, &slot.dir);
+    config.uid = slot.uid;
     config.protected = protected;
     if !exclude.is_empty() {
         config.exclude = exclude;
@@ -328,6 +335,31 @@ mod tests {
         assert_eq!(run.config.limits.cpus, 2);
         assert_eq!(run.config.protected, [PathBuf::from("tests")]);
         assert!(run.config.require_snapshot);
+        assert_eq!(run.config.uid, 10001);
+        assert_eq!(run.config.source, PathBuf::from("/src"));
+    }
+
+    #[test]
+    fn a_slot_number_picks_its_user_and_source_copy() {
+        let run = |number: &str| {
+            parse(args(&[
+                "run",
+                "--image",
+                "i",
+                "--source",
+                "/snap/a",
+                "--slot-number",
+                number,
+                "--",
+                "true",
+            ]))
+        };
+        let Ok(Options::Run(two)) = run("2") else {
+            panic!("not a run");
+        };
+        assert_eq!(two.config.uid, 10003);
+        assert_eq!(two.config.source, PathBuf::from("/snap/a-u10003"));
+        assert!(run("4").is_err());
     }
 
     #[test]

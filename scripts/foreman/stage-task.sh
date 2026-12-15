@@ -9,7 +9,8 @@
 #   task.json    the task file; "@TASK_DIR@" in it becomes the task's intake
 #                folder, so "hidden.dir" can be "@TASK_DIR@/hidden"
 #   source       one line: an intake repo and a commit, such as
-#                /home/quarry-intake/polyfetch.git 457336a...
+#                /home/quarry-intake/polyfetch.git 457336a..., or a prepared
+#                build and its SHA-256, as stage-prepared.sh prints them
 #   hidden/      the hidden test's files
 #   replay.json  optional: scripted replies instead of the model, for checks
 #
@@ -60,12 +61,18 @@ if [ -z "${repo:-}" ] || [ -z "${commit:-}" ] || [ -n "${rest:-}" ]; then
 fi
 case $repo in
   "$(dirname "$tasks")"/*.git) ;;
-  *) die "the source repo must be an intake repo, not $repo" ;;
+  "$(dirname "$tasks")"/prepared/*.tar) ;;
+  *) die "the source must be an intake repo or a prepared build, not $repo" ;;
 esac
 case $(basename "$repo") in
   quarry*) die "Quarry is never a target of its own agents" ;;
 esac
-git --git-dir="$repo" cat-file -e "$commit^{commit}" 2>/dev/null || die "$repo has no commit $commit"
+case $repo in
+  *.tar)
+    [ "$(cat "${repo%.tar}.id" 2>/dev/null)" = "$commit" ] || die "$repo isn't staged with SHA-256 $commit"
+    grep -qF "/snap/$commit\"" "$from/task.json" || die "task.json's source must end in /snap/$commit" ;;
+  *) git --git-dir="$repo" cat-file -e "$commit^{commit}" 2>/dev/null || die "$repo has no commit $commit" ;;
+esac
 
 umask 0027
 mkdir -p "$tasks" /home/quarry-intake/control
