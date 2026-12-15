@@ -36,6 +36,8 @@ struct TaskFile {
     hidden: Option<HiddenFile>,
     /// Behaviour tests: never shown to the agent, run after the verdict.
     assay: Option<HiddenFile>,
+    /// What the task is about, for listing what a diff touched beyond it.
+    scope: Option<Scope>,
     /// One test's time limit in the final check, in seconds.
     test_timeout_seconds: Option<u64>,
 }
@@ -56,6 +58,17 @@ struct HiddenFile {
     install_at: String,
     register: Option<Register>,
     tests: Vec<String>,
+}
+
+/// The functions and command-line flags a task is about. A diff that touches
+/// others gets them listed as beyond the task.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scope {
+    #[serde(default)]
+    pub functions: Vec<String>,
+    #[serde(default)]
+    pub flags: Vec<String>,
 }
 
 /// A line appended to a file to make the build see the hidden test.
@@ -82,6 +95,8 @@ pub struct Task {
     /// Behaviour tests, shaped like the hidden test. The final check runs
     /// them after the verdict, and they never change it.
     pub assay: Option<Hidden>,
+    /// The functions and flags the task is about. Never shown to the agent.
+    pub scope: Option<Scope>,
     /// How long one test may run in the final check: a hung test then fails
     /// as itself, instead of the whole check reaching its build limit.
     pub test_timeout: Duration,
@@ -199,6 +214,25 @@ impl Task {
         {
             return Err("a hidden test has the same name as a visible one".to_owned());
         }
+        if let Some(scope) = &f.scope {
+            let plain = |s: &String, extra: char| {
+                !s.is_empty()
+                    && s.len() <= 100
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == extra || c == ':')
+            };
+            if !scope.functions.iter().all(|f| plain(f, '~'))
+                || !scope
+                    .flags
+                    .iter()
+                    .all(|f| f.starts_with("--") && plain(f, '-'))
+            {
+                return Err(
+                    "scope lists function names and flags such as --timeout, plainly written"
+                        .to_owned(),
+                );
+            }
+        }
         let assay = f.assay.map(|a| load_tests("assay", a)).transpose()?;
         if let Some(a) = &assay {
             let taken = |t: &String| {
@@ -226,6 +260,7 @@ impl Task {
             limits,
             hidden,
             assay,
+            scope: f.scope,
             test_timeout,
         })
     }
@@ -272,6 +307,7 @@ impl Task {
             "protected": self.protected,
             "tool_cpu_seconds": self.limits.tool_cpu.as_secs_f64(),
             "test_timeout_seconds": self.test_timeout.as_secs(),
+            "scope": self.scope,
             "hidden": self.hidden.as_ref().map(|h| json!({
                 "dir": h.dir,
                 "files": h.files.iter().map(|(n, b)| json!({"name": n, "bytes": b.len()})).collect::<Vec<_>>(),
@@ -521,11 +557,27 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_scope_and_keeps_it_from_the_prompt() {
+        let t = check(&file(
+            r#", "scope": {"functions": ["parse_args"], "flags": ["--timeout"]}"#,
+        ))
+        .unwrap();
+        let scope = t.scope.as_ref().unwrap();
+        assert_eq!(scope.functions, ["parse_args"]);
+        assert_eq!(scope.flags, ["--timeout"]);
+        assert!(!t.prompt().contains("parse_args"));
+        assert_eq!(check(&file("")).unwrap().scope, None);
+    }
+
+    #[test]
     fn refuses_unsafe_or_malformed_tasks() {
         for (extra, wanted) in [
             (r#", "x": 1"#, "unknown field"),
             (r#", "limits": {"max_steps": 1}"#, "unknown field"),
             (r#", "test_timeout_seconds": 0"#, "test_timeout_seconds"),
+            (r#", "scope": {"flags": ["timeout"]}"#, "scope"),
+            (r#", "scope": {"functions": ["a b"]}"#, "scope"),
+            (r#", "scope": {"files": ["x"]}"#, "unknown field"),
             (r#", "test_timeout_seconds": 3601"#, "test_timeout_seconds"),
         ] {
             assert!(check(&file(extra)).unwrap_err().contains(wanted), "{extra}");

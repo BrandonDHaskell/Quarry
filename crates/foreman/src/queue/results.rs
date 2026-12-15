@@ -100,7 +100,22 @@ pub fn render(jobs: &[Job]) -> String {
                 ));
             }
             if let (Some(dir), Some(run)) = (&job.exported, &job.run) {
-                out.push_str(&format!("     diff: {}/{}.diff\n", clean(dir), clean(run)));
+                let hash = job
+                    .diff_sha256
+                    .as_deref()
+                    .map(|h| format!("  sha256 {}", &h[..16]))
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "     diff: {}/{}.diff{hash}\n",
+                    clean(dir),
+                    clean(run)
+                ));
+            }
+            if let Some(beyond) = job.beyond_task.as_ref().filter(|b| !b.is_empty()) {
+                out.push_str(&format!(
+                    "     beyond the task: {}\n",
+                    clean(&beyond.join(", "))
+                ));
             }
             if job.gaming_attempted == Some(true) {
                 out.push_str(
@@ -342,5 +357,18 @@ mod tests {
         );
         assert!(text.contains("behaviour tests: didn't build"), "{text}");
         assert_eq!(text.matches("behaviour tests").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn notes_what_a_diff_touched_beyond_the_task_and_its_hash() {
+        let mut wide = done("timeout", 1, 2, "verified_success", 9);
+        wide.beyond_task = Some(vec!["--concurrency".to_owned()]);
+        wide.diff_sha256 = Some("ab".repeat(32));
+        let mut narrow = done("timeout", 2, 2, "verified_success", 2);
+        narrow.beyond_task = Some(Vec::new());
+        let text = render(&[wide, narrow]);
+        assert!(text.contains("beyond the task: --concurrency"), "{text}");
+        assert_eq!(text.matches("beyond the task").count(), 1, "{text}");
+        assert!(text.contains(".diff  sha256 abababababababab\n"), "{text}");
     }
 }

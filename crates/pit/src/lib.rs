@@ -226,7 +226,11 @@ impl Slot {
             .map_err(|e| format!("cannot open slot {}: {e}", dir.display()))?;
         podman::mount_path(&dir)?;
         let lock = open_lock(&dir).map_err(|e| format!("cannot lock {}: {e}", dir.display()))?;
-        if try_lock_briefly(&lock).map_err(|e| format!("cannot lock {}: {e}", dir.display()))? {
+        // Another run's start may be sweeping this slot, holding its lock
+        // while it checks for leftovers; that takes seconds at most.
+        if try_lock_for(&lock, OWN_SLOT_WAIT)
+            .map_err(|e| format!("cannot lock {}: {e}", dir.display()))?
+        {
             Ok(Self { dir, _lock: lock })
         } else {
             Err(format!("slot {} is in use by another run", dir.display()))
@@ -234,16 +238,23 @@ impl Slot {
     }
 }
 
+/// How long a run waits for its own slot's lock.
+const OWN_SLOT_WAIT: Duration = Duration::from_secs(30);
+
 /// Locks a slot's file, waiting up to a second. A process another thread
 /// is starting can briefly hold a copy of the file, and with it the lock,
 /// until it executes its program.
 fn try_lock_briefly(lock: &File) -> io::Result<bool> {
-    for attempt in 0..20 {
+    try_lock_for(lock, Duration::from_secs(1))
+}
+
+fn try_lock_for(lock: &File, wait: Duration) -> io::Result<bool> {
+    let step = Duration::from_millis(50);
+    let tries = (wait.as_millis() / step.as_millis()).max(1);
+    for attempt in 1..=tries {
         match lock.try_lock() {
             Ok(()) => return Ok(true),
-            Err(TryLockError::WouldBlock) if attempt < 19 => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
+            Err(TryLockError::WouldBlock) if attempt < tries => std::thread::sleep(step),
             Err(TryLockError::WouldBlock) => return Ok(false),
             Err(TryLockError::Error(e)) => return Err(e),
         }
@@ -1090,8 +1101,15 @@ fn sweep(podman: &Podman, own: &Path) -> Result<usize, String> {
         let free =
             try_lock_briefly(&lock).map_err(|e| format!("cannot lock {}: {e}", slot.display()))?;
         if free {
-            removed += remove_slot_containers(podman, &slot)?;
-            clear_layers(podman, &slot)?;
+            // A run that just ended has removed its containers and layers
+            // and released the lock; it may be about to take it again for
+            // its next container. Only a slot that still has containers was
+            // left by a run that didn't clean up.
+            let left = remove_slot_containers(podman, &slot)?;
+            if left > 0 {
+                clear_layers(podman, &slot)?;
+            }
+            removed += left;
         }
     }
     Ok(removed)

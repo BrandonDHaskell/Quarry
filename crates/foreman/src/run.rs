@@ -342,6 +342,10 @@ fn run_with_log(
         "diff_files": diff.as_ref().map(|d| d.files),
         "diff_bytes": diff.as_ref().map(|d| d.bytes),
         "diff_lines": patch.as_deref().filter(|_| !empty).map(changed_lines),
+        "diff_sha256": patch.as_deref().filter(|_| !empty).map(assay::measure::sha256),
+        "scope": patch.as_deref().filter(|_| !empty).map(|p| {
+            assay::scope::of(&String::from_utf8_lossy(p), s.task.scope.as_ref())
+        }),
         "log": log.path(),
     });
     write(log, end.steps, "result", report.clone())?;

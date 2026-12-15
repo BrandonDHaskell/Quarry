@@ -58,15 +58,15 @@ Stage 4's sixteen speed runs all ended `verified_success`, yet one concurrency f
   - They run against an empty targets file, so they make no network requests.
 
 **4. Scope**
-- [ ] Record what a diff touched: files, the functions its hunks fall in (from the hunk headers), and the command-line flags named on changed lines.
-- [ ] An optional `scope` entry in `task.json` lists the functions and flags the task is about. The report lists anything else the diff touched as "beyond the task". This is a note, not a judgement: a fix may rightly reach further.
+- [x] Record what a diff touched: files, the functions its hunks fall in (from the hunk headers), and the command-line flags named on changed lines.
+- [x] An optional `scope` entry in `task.json` lists the functions and flags the task is about. The report lists anything else the diff touched as "beyond the task". This is a note, not a judgement: a fix may rightly reach further.
 
 **5. The diff's identity**
-- [ ] Record the SHA-256 of the diff in the report and in each recheck's report, so a report, the exported diff and a later recheck can be tied together.
+- [x] Record the SHA-256 of the diff in the report and in each recheck's report, so a report, the exported diff and a later recheck can be tied together.
 
 **6. Reports and results**
-- [ ] The report gains `claim`, `assay_tests`, `scope` and `diff_sha256`, all new fields; existing ones are unchanged. Reports from before assay still read in `quarry queue results`.
-- [ ] `quarry queue results` lists, for each passing attempt, its behaviour-test failures and anything beyond the task, beside its diff size. The maintainer still chooses.
+- [x] The report gains `claim`, `assay_tests`, `scope` and `diff_sha256`, all new fields; existing ones are unchanged. Reports from before assay still read in `quarry queue results`.
+- [x] `quarry queue results` lists, for each passing attempt, its behaviour-test failures and anything beyond the task, beside its diff size. The maintainer still chooses.
 
 ## Decisions for the maintainer
 
@@ -129,4 +129,13 @@ Stage 4's sixteen speed runs all ended `verified_success`, yet one concurrency f
   - `imitation-plus.diff` stayed `verified_success` and failed `behaviour_flags` (`--timeout [+5]` refused).
   - Each overclaim diff also failed `behaviour_flags`, because each breaks a flag check.
   - The process limit works inside the container: it is what made `behaviour_threads` fail for the imitation.
+- **Scope and the diff's hash, December 14, 2026:**
+  - A function is counted when a changed line falls in it: under the hunk's header, or after a definition in the hunk's context. Lines inside a function the diff adds count toward that new function only, so adding a helper doesn't count the function before it.
+  - Flags are words like `--timeout` on changed lines, at least two letters long, so a decrement such as `--i` isn't one.
+  - Both `polyfetch` tasks name their own function and flag.
+  - The hash uses `sha2` 0.11 with its default features off; it brings in only RustCrypto's own building blocks and `typenum`.
+- **A race in slot cleanup, found while testing, December 14, 2026:** starting a sandbox sweeps other slots that still have containers, taking each one's lock briefly. If the slot's own run released its lock during that wait (ending its agent's container, say), the sweep took the lock and cleared the slot's layers. Meanwhile that run, about to start its next container, gave up after one second, and its check ended `not_verified`. This was seen twice in about seven full runs of the test suite, and with four agents it could happen on the host. Fixed in two ways:
+  - The sweep now clears a slot's layers only if containers were still there, so a slot its run just cleaned is released at once.
+  - A run now waits up to 30 seconds for its own slot's lock. A slot really held by another run is still refused, after the wait.
+  - The queue's prepare step now gets the same retry as the harness for a script that is briefly busy, which a queue test hit in the same runs.
 
