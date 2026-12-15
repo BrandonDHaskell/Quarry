@@ -19,7 +19,7 @@ use mason::agent_loop::{Budget, StopReason};
 use pit::Podman;
 use task::Task;
 
-use crate::{Outcome, Settings, recheck, run};
+use crate::{Outcome, Settings, admit, fix, recheck, run};
 use testkit::{FakeServer, Scratch, Scripted, call, end};
 
 const CLAMP_CPP: &str = "#include \"clamp.hpp\"\n\nint clamp_percent(int v) {\n    if (v > 100) return 100;\n    return v;\n}\n";
@@ -1307,4 +1307,177 @@ fn a_gbuild_compile_error_never_reads_the_old_log() {
         "{}",
         r.report["check_detail"]
     );
+}
+
+// Admitting a past fix: the stand-in projects again, with the fix and its
+// test as one commit in a Git repository beside the prepared source.
+
+const FIXED: &str = "#include \"clamp.hpp\"\n\nint clamp_percent(int v) {\n    if (v > 100) return 100;\n    if (v < 0) return 0;\n    return v;\n}\n";
+
+/// Admits the commit that changes `base` by `fix`, checked in `source`.
+fn admit_fix(
+    s: &Setup,
+    draft: Value,
+    source: &str,
+    base: &[(&str, &str)],
+    fix: &[(&str, &str)],
+) -> admit::Outcome {
+    let commit = |files: &[(&str, &str)]| {
+        let files: Vec<_> = files.iter().map(|(n, t)| (*n, Some(*t))).collect();
+        fix::tests::commit(&s.scratch, &files)
+    };
+    commit(base);
+    let settings = admit::Settings {
+        draft,
+        repo: s.scratch.path().join("repo"),
+        commit: commit(fix),
+        source: s.scratch.path().join(source),
+        out: s.scratch.path().join("tasks"),
+        slot: s.scratch.path().join("slot"),
+        log_dir: s.scratch.path().join("out"),
+        require_snapshot: false,
+    };
+    admit::run(&settings, &mut std::io::sink()).unwrap()
+}
+
+/// Admits a fix to the stand-in gbuild project: its new `clamp.cpp` and its
+/// new test program.
+fn admit_gbuild(s: &Setup, build_output: &[&str], cpp: &str, test: &str) -> admit::Outcome {
+    let draft = json!({
+        "id": "clamp",
+        "source": "/where/it/will/run",
+        "image": GBUILD_IMAGE,
+        "statement": "clamp_percent should clamp values below 0 to 0.",
+        "build_system": "gbuild",
+        "build": [["make", "workdir/clamp_test"]],
+        "test_programs": ["clamp_test"],
+        "build_output": build_output,
+        "protected": ["qa"],
+        "sandbox": {"memory_gb": 1, "cpus": 2},
+    });
+    let visible = gbuild_test(false);
+    let base = [
+        ("src/clamp.cpp", CLAMP_CPP),
+        ("qa/clamp_test.cpp", visible.as_str()),
+    ];
+    let fix = [("src/clamp.cpp", cpp), ("qa/clamp_test.cpp", test)];
+    admit_fix(s, draft, "lo", &base, &fix)
+}
+
+/// The reasons for a rejection, which must leave nothing behind.
+fn rejected(s: &Setup, outcome: &admit::Outcome) -> String {
+    let admit::Decision::Rejected(reasons) = &outcome.decision else {
+        panic!("{outcome:?}");
+    };
+    let tasks = s.scratch.path().join("tasks");
+    let left = fs::read_dir(tasks).map_or(0, Iterator::count);
+    assert_eq!(left, 0, "a rejected task left files");
+    let slot = s.scratch.path().join("slot").display().to_string();
+    let filter = format!("label=quarry.slot={slot}");
+    let containers = s
+        .podman
+        .call(["ps", "--all", "--quiet", "--filter", &filter])
+        .unwrap();
+    assert_eq!(containers.trim(), "", "a rejected task left containers");
+    reasons.join("\n")
+}
+
+#[test]
+fn admits_a_fair_gbuild_fix() {
+    let Some(s) = setup_gbuild(Vec::new()) else {
+        return;
+    };
+    let outcome = admit_gbuild(&s, &["workdir/**"], FIXED, &gbuild_test(true));
+    let admit::Decision::Accepted { folder, record } = &outcome.decision else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(*folder, s.scratch.path().join("tasks/clamp"));
+    assert_eq!(record["hidden_tests"], json!(["ClampTest::testNegative"]));
+    assert_eq!(
+        record["fails_first"],
+        json!({"ClampTest::testNegative": "failed: Failed"})
+    );
+    let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
+    let task: Value = serde_json::from_str(&read("task.json")).unwrap();
+    assert_eq!(
+        task["expected_tests"],
+        json!(["ClampTest::testHigh", "ClampTest::testMiddle"])
+    );
+    assert_eq!(task["source"], "/where/it/will/run");
+    assert_eq!(task["hidden"]["dir"], "@TASK_DIR@/hidden");
+    assert_eq!(task["hidden"]["install_at"], "qa");
+    assert_eq!(read("hidden/clamp_test.cpp"), gbuild_test(true));
+    let patch = read("fix.patch");
+    assert!(
+        patch.contains("+    if (v < 0) return 0;") && !patch.contains("testNegative"),
+        "{patch}"
+    );
+    // Six runs of three versions, and the final check's one.
+    let log = fs::read_to_string(&outcome.log).unwrap();
+    assert_eq!(log.matches("\"event\":\"check_tests\"").count(), 19);
+}
+
+#[test]
+fn rejects_a_gbuild_fix_that_makes_no_fair_task() {
+    let Some(s) = setup_gbuild(Vec::new()) else {
+        return;
+    };
+    // The new test passes without the fix.
+    let easy = gbuild_test(true).replace("testNegative\", -5, 0", "testLow\", 5, 5");
+    let why = rejected(&s, &admit_gbuild(&s, &["workdir/**"], FIXED, &easy));
+    assert!(
+        why.contains("already pass or don't run: ClampTest::testLow"),
+        "{why}"
+    );
+}
+
+#[test]
+fn rejects_a_gbuild_fix_whose_test_needs_a_new_name() {
+    let Some(s) = setup_gbuild(Vec::new()) else {
+        return;
+    };
+    let test = gbuild_test(true).replace("clamp_percent(input)", "clamp_new(input)");
+    let why = rejected(&s, &admit_gbuild(&s, &["workdir/**"], FIXED, &test));
+    assert!(
+        why.contains("doesn't build before the fix") && why.contains("clamp_new"),
+        "{why}"
+    );
+}
+
+#[test]
+fn rejects_a_gbuild_task_with_unlisted_build_output() {
+    let Some(s) = setup_gbuild(Vec::new()) else {
+        return;
+    };
+    let outcome = admit_gbuild(&s, &["elsewhere/**"], FIXED, &gbuild_test(true));
+    let why = rejected(&s, &outcome);
+    assert!(why.contains("workdir/clamp_test"), "{why}");
+}
+
+#[test]
+fn admits_a_fair_cmake_fix() {
+    let Some(image) = enabled() else { return };
+    let s = setup(&image, Vec::new(), false);
+    let draft = json!({
+        "id": "clamp",
+        "source": "/where/it/will/run",
+        "image": image,
+        "statement": "clamp_percent should clamp values below 0 to 0.",
+        "build": [["cmake", "-S", ".", "-B", "build", "-G", "Ninja"], ["cmake", "--build", "build"]],
+        "test_dir": "build",
+        "protected": ["tests"],
+        "sandbox": {"memory_gb": 1, "cpus": 2},
+    });
+    let cmake = format!("{}{}", SOURCE[4].1, HIDDEN[0].1.replace("../../", "../"));
+    let fix = [
+        ("src/clamp.cpp", FIXED),
+        ("tests/CMakeLists.txt", cmake.as_str()),
+        ("tests/negative_test.cpp", HIDDEN[1].1),
+    ];
+    let outcome = admit_fix(&s, draft, "src", &SOURCE, &fix);
+    let admit::Decision::Accepted { record, .. } = &outcome.decision else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(record["hidden_tests"], json!(["negative"]));
+    assert_eq!(record["expected_tests"], 1);
 }

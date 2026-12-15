@@ -208,4 +208,14 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - `--with-locales=en` breaks test programs that name the standard locale component, such as `svl`'s. All locale data is built.
   - Every build needs the downloaded archives to exist, so they are kept in the source, in `external/tarballs`.
   - Some rules depend on `/` by mistake, and `/` is new in every container, so 1,391 steps ran again each time. `GMAKE_OPTIONS` now tells `make` to ignore it, in `build.sh` and in Quarry's sandbox.
-- **Still to measure:** how long Quarry's diff takes on this many files, and the same "does nothing" check in a slot's copy, as `quarry`.
+- **Quarry's diff, December 15, 2026:** 18 s on the finished build, with 8 CPUs. It's made once, at the end of a run, so it stays as it is. It showed an edited, added, deleted and re-permissioned file, and nothing else.
+- **What the diff check found:** every build writes `external/tarballs/fetch.log`, so a task lists that folder as build output too. The diff also left out every folder named `build`, which suits CMake, but LibreOffice has nine source files in such folders. For gbuild it now leaves out only what the task lists.
+- **`quarry task admit`, December 15, 2026:**
+  - The maintainer writes a draft: a task file without its tests. The fix's files under `protected` are its tests, and the rest is the fix.
+  - The tests run six times on each of three versions: as Qwen gets it, with the fix's tests, and with the fix too. Then the developers' fix goes through the same final check as Qwen's.
+  - The hidden test file is the prepared version's file plus the fix's change to it, not the file as it was at the fix. The spare bug was fixed later than the prepared version, so that file could hold other fixes' tests.
+  - It also rejects a task if building leaves files that would show in every diff, or if the cheating scan flags the developers' own fix.
+  - **Stricter than the design:** it rejects a test that doesn't build before the fix, since Qwen can't guess a name that only the fix adds. It also rejects a task with an unsteady test, instead of dropping the test. With 231 fixes to choose from, that's affordable.
+  - **Not done:** the design's run in random order, which LibreOffice's test runner doesn't offer. Tests in more than one folder are rejected, because a hidden test goes in one.
+  - Checked on stand-in projects, for gbuild and CMake, in real containers.
+- **Still to measure:** the "does nothing" rebuild check in a slot's copy, as `quarry`.

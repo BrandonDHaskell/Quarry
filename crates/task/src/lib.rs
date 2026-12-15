@@ -37,6 +37,7 @@ struct TaskFile {
     /// Globs the build writes to, left out of the diff.
     #[serde(default)]
     build_output: Vec<String>,
+    #[serde(default)]
     expected_tests: Vec<String>,
     #[serde(default)]
     protected: Vec<String>,
@@ -214,7 +215,32 @@ impl Task {
         Self::check(file)
     }
 
+    /// Checks a draft, which `quarry task admit` turns into a task: a task
+    /// without its lists of tests and the hidden test, which admission finds,
+    /// or behaviour tests, which are written for an admitted task.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Task::load`], and if one of those parts is there.
+    pub fn draft(value: Value) -> Result<Self, String> {
+        let file: TaskFile = serde_json::from_value(value).map_err(|e| e.to_string())?;
+        if !file.expected_tests.is_empty() || file.hidden.is_some() || file.assay.is_some() {
+            return Err(
+                "a draft has no expected_tests or hidden, which admission adds, and no assay"
+                    .to_owned(),
+            );
+        }
+        Self::check_parts(file)
+    }
+
     fn check(f: TaskFile) -> Result<Self, String> {
+        if f.expected_tests.is_empty() {
+            return Err("expected_tests must name at least one test".to_owned());
+        }
+        Self::check_parts(f)
+    }
+
+    fn check_parts(f: TaskFile) -> Result<Self, String> {
         if f.id.is_empty()
             || !f
                 .id
@@ -248,7 +274,9 @@ impl Task {
         for p in &f.protected {
             relative("protected", p)?;
         }
-        test_names("expected_tests", &f.expected_tests, gbuild)?;
+        if !f.expected_tests.is_empty() {
+            test_names("expected_tests", &f.expected_tests, gbuild)?;
+        }
         let mut limits = Limits::default();
         let o = &f.limits;
         if let Some(n) = o.max_requests {
@@ -686,6 +714,20 @@ mod tests {
             let e = with(assay).unwrap_err();
             assert!(e.contains(wanted), "{e}");
         }
+    }
+
+    #[test]
+    fn a_draft_is_a_task_without_its_tests() {
+        let mut value: Value = serde_json::from_str(&file("")).unwrap();
+        assert!(Task::draft(value.clone()).is_err());
+        value.as_object_mut().unwrap().remove("expected_tests");
+        assert!(
+            Task::draft(value.clone())
+                .unwrap()
+                .expected_tests
+                .is_empty()
+        );
+        assert!(Task::from_value(value).is_err());
     }
 
     #[test]

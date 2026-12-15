@@ -1,4 +1,4 @@
-//! `quarry task run` and `quarry task recheck`: options and the summary
+//! `quarry task run`, `recheck` and `admit`: options and the summary
 //! printed at the end.
 
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use assay::Verdict;
 use task::Task;
 
-use crate::{Settings, recheck};
+use crate::{Settings, admit, recheck};
 use ledger::screen;
 
 pub const USAGE: &str = "\
@@ -42,11 +42,25 @@ task options:
     --expect FILE   an answer key: each diff's file name and the verdict it
                     must get; exits with 1 on any other verdict
   Verdicts as for run, plus does_not_apply for a diff that no longer
-  applies. Exits with 0 when every diff was rechecked, whatever the verdicts.";
+  applies. Exits with 0 when every diff was rechecked, whatever the verdicts.
+
+  quarry task admit --draft FILE --repo DIR --fix COMMIT --source DIR --out DIR
+    makes a task from a past fix, if it's a fair one: a test of the fix
+    fails before it and passes after it, every other test passes, and six
+    runs of each version agree. It runs the project's own code only.
+    --draft FILE    a task file without expected_tests or hidden
+    --repo DIR      the project's Git clone, which is only read
+    --fix COMMIT    the fix and its tests, as one commit
+    --source DIR    the prepared source to check in
+    --out DIR       where to make the task's folder, named after its id
+    --slot DIR and --plain-source as for run
+  Exits with 0 when the fix is accepted, 1 when it's rejected (it says why,
+  and makes no folder), and 2 when it couldn't be checked.";
 
 pub enum Command {
     Run(Box<Settings>),
     Recheck(Box<recheck::Settings>),
+    Admit(Box<admit::Settings>),
 }
 
 /// Reads a `quarry task` command. Returns `None` when help was requested.
@@ -58,6 +72,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Command>, 
     match args.next().as_deref() {
         Some("run") => Ok(parse_run(args)?.map(|s| Command::Run(Box::new(s)))),
         Some("recheck") => Ok(parse_recheck(args)?.map(|s| Command::Recheck(Box::new(s)))),
+        Some("admit") => Ok(parse_admit(args)?.map(|s| Command::Admit(Box::new(s)))),
         Some("-h" | "--help") | None => Ok(None),
         Some(other) => Err(format!("unknown task command: {other}\n\n{USAGE}")),
     }
@@ -127,6 +142,46 @@ fn parse_recheck(
             crate::session::Policy::Enforce
         },
         expect,
+    }))
+}
+
+fn parse_admit(mut args: impl Iterator<Item = String>) -> Result<Option<admit::Settings>, String> {
+    let mut draft = None;
+    let mut repo = None;
+    let mut fix = None;
+    let mut source = None;
+    let mut out = None;
+    let mut slot = None;
+    let mut plain = false;
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--draft" => draft = Some(PathBuf::from(value()?)),
+            "--repo" => repo = Some(PathBuf::from(value()?)),
+            "--fix" => fix = Some(value()?),
+            "--source" => source = Some(PathBuf::from(value()?)),
+            "--out" => out = Some(PathBuf::from(value()?)),
+            "--slot" => slot = Some(PathBuf::from(value()?)),
+            "--plain-source" => plain = true,
+            "-h" | "--help" => return Ok(None),
+            _ => return Err(format!("unknown option: {arg}")),
+        }
+    }
+    let draft = draft.ok_or("--draft FILE is required")?;
+    let text = std::fs::read_to_string(&draft)
+        .map_err(|e| format!("cannot read {}: {e}", draft.display()))?;
+    let absolute =
+        |path: PathBuf| std::path::absolute(&path).map_err(|e| format!("{}: {e}", path.display()));
+    let state = pit::cli::state_dir()?;
+    Ok(Some(admit::Settings {
+        draft: serde_json::from_str(&text).map_err(|e| format!("{}: {e}", draft.display()))?,
+        repo: repo.ok_or("--repo DIR is required")?,
+        commit: fix.ok_or("--fix COMMIT is required")?,
+        source: absolute(source.ok_or("--source DIR is required")?)?,
+        out: absolute(out.ok_or("--out DIR is required")?)?,
+        slot: slot.unwrap_or_else(|| state.join("slots/0")),
+        log_dir: state.join("tasks"),
+        require_snapshot: !plain,
     }))
 }
 
@@ -237,7 +292,44 @@ pub fn main(command: &Command) -> ExitCode {
     match command {
         Command::Run(settings) => run(settings),
         Command::Recheck(settings) => run_recheck(settings),
+        Command::Admit(settings) => run_admit(settings),
     }
+}
+
+fn run_admit(settings: &admit::Settings) -> ExitCode {
+    let outcome = match admit::run(settings, &mut std::io::stderr()) {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            eprintln!("not checked: {}", screen::clean(&e));
+            return ExitCode::from(2);
+        }
+    };
+    let code = match &outcome.decision {
+        admit::Decision::Accepted { folder, record } => {
+            eprintln!("accepted: {}", folder.display());
+            for (name, how) in record["fails_first"].as_object().into_iter().flatten() {
+                eprintln!(
+                    "  {} before the fix: {}",
+                    screen::clean(name),
+                    screen::clean(how.as_str().unwrap_or_default())
+                );
+            }
+            eprintln!(
+                "  {} other tests must keep passing",
+                record["expected_tests"]
+            );
+            ExitCode::SUCCESS
+        }
+        admit::Decision::Rejected(reasons) => {
+            eprintln!("rejected:");
+            for reason in reasons {
+                eprintln!("  {}", screen::clean(reason));
+            }
+            ExitCode::FAILURE
+        }
+    };
+    eprintln!("log: {}", outcome.log.display());
+    code
 }
 
 fn run_recheck(settings: &recheck::Settings) -> ExitCode {

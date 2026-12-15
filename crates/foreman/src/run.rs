@@ -19,7 +19,7 @@ use assay::{Verdict, gaming, verify};
 use ledger::events::EventLog;
 use ledger::record::{export, release, write_private};
 use mason::agent_loop::{self, StopReason};
-use pit::{Config, Podman, Sandbox};
+use pit::{Podman, Sandbox};
 use task::{Task, refuse_quarry};
 
 use crate::session;
@@ -200,12 +200,7 @@ fn run_with_log(
     }
 
     let podman = Podman::find()?;
-    let mut config = Config::new(&s.task.image, &slot.source, &slot.dir);
-    config.uid = slot.uid;
-    config.protected = s.task.protected.iter().map(PathBuf::from).collect();
-    config.require_snapshot = s.require_snapshot;
-    config.limits = s.sandbox_limits.clone();
-    config.exclude.extend(s.task.build_output.iter().cloned());
+    let config = crate::container(&s.task, slot, s.require_snapshot, &s.sandbox_limits);
     let sandbox = Sandbox::start(podman.clone(), config.clone(), run_id, log)?;
 
     let prompt = s.task.prompt();
