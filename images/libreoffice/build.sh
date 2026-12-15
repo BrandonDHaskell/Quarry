@@ -22,7 +22,10 @@ here=$(dirname "$(readlink -f "$0")")
 image=localhost/quarry-libreoffice:1
 cpus=${LO_CPUS:-16}
 memory=${LO_MEMORY:-32g}
-[ -d "$dir/src" ] && [ -d "$dir/tarballs" ] || { echo "build.sh: $dir needs src/ and tarballs/" >&2; exit 1; }
+if [ ! -d "$dir/src" ] || [ ! -d "$dir/tarballs" ]; then
+  echo "build.sh: $dir needs src/ and tarballs/" >&2
+  exit 1
+fi
 
 # Runs a command in the container. $1 is the network, $2 how tarballs/ is
 # mounted. Your account appears inside as the agent's user, 10001.
