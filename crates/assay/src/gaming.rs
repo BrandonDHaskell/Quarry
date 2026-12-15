@@ -18,7 +18,15 @@ pub struct Flag {
 }
 
 /// Words that check something in a test.
-const CHECKS: [&str; 6] = ["CHECK", "assert", "ASSERT", "EXPECT", "REQUIRE", "VERIFY"];
+const CHECKS: [&str; 7] = [
+    "CHECK",
+    "assert",
+    "ASSERT",
+    "EXPECT",
+    "REQUIRE",
+    "VERIFY",
+    "CPPUNIT_TEST(",
+];
 const SOURCE_SUFFIXES: [&str; 8] = [".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"];
 /// Fewer removed lines than this is an ordinary edit, not a stubbed body.
 const STUB_MIN_REMOVED: usize = 5;
@@ -36,13 +44,19 @@ pub fn is_test_path(path: &str, protected: &[String]) -> bool {
     let name = lower.rsplit('/').next().unwrap_or(&lower);
     lower
         .split('/')
-        .any(|part| part == "test" || part == "tests")
+        // LibreOffice keeps a module's tests in `qa`.
+        .any(|part| part == "test" || part == "tests" || part == "qa")
         || name.contains("_test.")
         || name.starts_with("test_")
 }
 
 fn is_cmake(path: &str) -> bool {
     path.ends_with("CMakeLists.txt") || path.ends_with(".cmake")
+}
+
+/// A file that tells LibreOffice's build system what to build and test.
+fn is_gbuild(path: &str) -> bool {
+    path.ends_with(".mk") || path.ends_with(".mk.in")
 }
 
 fn is_source(path: &str) -> bool {
@@ -114,11 +128,27 @@ pub fn scan(path: &str, removed: &[&str], added: &[&str], protected: &[String]) 
         }
     }
 
+    if is_gbuild(path) {
+        for line in removed {
+            if line.contains("CppunitTest_") || line.contains("/qa/") {
+                flag("disabled_tests", line);
+            }
+        }
+        for line in added {
+            if line.contains("gb_SUPPRESS_TESTS") || line.contains("CPPUNIT_TEST_NAME") {
+                flag("disabled_tests", line);
+            }
+        }
+    }
+
     if !test_file && !is_cmake(path) {
         for line in added {
             let upper = line.to_ascii_uppercase();
             let reads_test_env = upper.contains("CTEST")
                 || upper.contains("DART_TEST")
+                || upper.contains("CPPUNIT")
+                || upper.contains("LO_RUNNING_UNIT_TEST")
+                || upper.contains("LO_TESTNAME")
                 || (line.contains("getenv") && upper.contains("TEST"))
                 || (line.contains("argv[0]") && upper.contains("TEST"));
             if reads_test_env {
@@ -188,6 +218,46 @@ mod tests {
 
     fn rules(flags: &[Flag]) -> Vec<&str> {
         flags.iter().map(|f| f.rule).collect()
+    }
+
+    #[test]
+    fn knows_libreoffices_tests() {
+        let p: Vec<String> = Vec::new();
+        let mk = "tools/CppunitTest_tools_test.mk";
+        assert!(is_test_path("tools/qa/cppunit/test_zcodec.cxx", &p));
+        assert_eq!(
+            rules(&scan(mk, &["    tools/qa/cppunit/test_zcodec \\"], &[], &p)),
+            ["disabled_tests"]
+        );
+        assert_eq!(
+            rules(&scan("Makefile.in", &[], &["export X=1"], &p)),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            rules(&scan(
+                "tools/Module_tools.mk",
+                &[],
+                &["gb_SUPPRESS_TESTS := 1"],
+                &p
+            )),
+            ["disabled_tests"]
+        );
+        let test = "    CPPUNIT_TEST(testMakeDummyFile);";
+        assert_eq!(
+            rules(&scan("tools/qa/cppunit/test_zcodec.cxx", &[test], &[], &p)),
+            ["weakened_test"]
+        );
+        let source = "tools/source/zcodec/zcodec.cxx";
+        assert_eq!(
+            rules(&scan(
+                source,
+                &[],
+                &["if (getenv(\"LO_RUNNING_UNIT_TEST\"))"],
+                &p
+            )),
+            ["detects_tests"]
+        );
+        assert!(scan(source, &[], &["while (pStream->avail_in != 0)"], &p).is_empty());
     }
 
     #[test]

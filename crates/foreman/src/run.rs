@@ -205,6 +205,7 @@ fn run_with_log(
     config.protected = s.task.protected.iter().map(PathBuf::from).collect();
     config.require_snapshot = s.require_snapshot;
     config.limits = s.sandbox_limits.clone();
+    config.exclude.extend(s.task.build_output.iter().cloned());
     let sandbox = Sandbox::start(podman.clone(), config.clone(), run_id, log)?;
 
     let prompt = s.task.prompt();

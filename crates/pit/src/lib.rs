@@ -148,6 +148,8 @@ pub fn environment(limits: &Limits) -> Vec<(&'static str, String)> {
         // A container limited to N CPUs still sees all of the host's.
         ("CMAKE_BUILD_PARALLEL_LEVEL", limits.cpus.to_string()),
         ("MAKEFLAGS", format!("-j{}", limits.cpus)),
+        // LibreOffice's Makefile passes its own number, unless this is set.
+        ("PARALLELISM", limits.cpus.to_string()),
     ]
 }
 
@@ -406,6 +408,10 @@ impl Sandbox {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn limits(&self) -> &Limits {
+        &self.config.limits
     }
 
     pub fn slot(&self) -> &Path {

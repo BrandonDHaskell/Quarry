@@ -12,12 +12,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::results::{self, TestState};
+use crate::testing::{self, Who};
 use ledger::events::{EventLog, Tokens};
 use pit::{Config, Kind, Podman, Sandbox};
-use task::Task;
+use task::{Task, Tests};
 
 const HELPER_TIME: Duration = Duration::from_secs(120);
-const CTEST_LOG: &str = "/tmp/quarry-check.log";
 const MAX_LOG: usize = 16 * 1024 * 1024;
 const RERUNS: usize = 2;
 /// Where CTest keeps every test's output, under the test folder.
@@ -245,7 +245,7 @@ fn behaviour(
                 )));
             }
         }
-        let found = ctest(sandbox, task, Some(&tests.tests.join("|")), log)?;
+        let found = run_tests(sandbox, task, Some(&tests.tests), log)?;
         Ok(AssayTests {
             built: true,
             tests: tests
@@ -318,7 +318,8 @@ fn check(
         )?;
     }
 
-    // Build from scratch: the fresh layer has no build folder.
+    // The fresh layer has nothing the agent built: CMake builds from scratch,
+    // and gbuild from the finished build in the source.
     for command in &task.build {
         let outcome = sandbox.run(command, Kind::Build, log)?;
         if outcome.exit_code != Some(0) || outcome.timed_out {
@@ -344,7 +345,7 @@ fn check(
     if let Some(h) = &task.hidden {
         expected.extend(h.tests.iter().cloned());
     }
-    let first = ctest(sandbox, task, None, log)?;
+    let first = run_tests(sandbox, task, None, log)?;
     let mut check = Check::skipped(Verdict::VerifiedSuccess);
     for name in &expected {
         match first.get(name) {
@@ -374,7 +375,7 @@ fn check(
     }
     for name in &failed {
         for attempt in 1..=RERUNS {
-            let again = ctest(sandbox, task, Some(name), log)?;
+            let again = run_tests(sandbox, task, Some(std::slice::from_ref(name)), log)?;
             let passed = again.get(name) == Some(&TestState::Passed);
             event(
                 log,
@@ -401,42 +402,29 @@ fn describe(state: &TestState) -> String {
     }
 }
 
-/// Runs CTest, all tests or the named ones (`a` or `a|b`), and reads its
-/// results from its log file.
-fn ctest(
+/// Runs every test, or only the named ones, and reads the results from the
+/// tests' log files.
+fn run_tests(
     sandbox: &mut Sandbox,
     task: &Task,
-    only: Option<&str>,
+    only: Option<&[String]>,
     log: &mut EventLog,
 ) -> Result<BTreeMap<String, TestState>, String> {
-    let timeout = task.test_timeout.as_secs().to_string();
-    let mut argv: Vec<String> = [
-        "ctest",
-        "--test-dir",
-        &task.test_dir,
-        "--no-tests=error",
-        "--timeout",
-        &timeout,
-    ]
-    .map(String::from)
-    .to_vec();
-    if let Some(name) = only {
-        // Names are checked to be plain when the task loads, so `a|b`
-        // picks out exactly those tests.
-        argv.extend(["-R".to_owned(), format!("^({name})$")]);
+    let mut found = BTreeMap::new();
+    let mut texts = Vec::new();
+    for step in testing::steps(task, Who::Check { only }) {
+        let outcome = sandbox.run(&step.argv, Kind::Build, log)?;
+        let read = exec(sandbox, &["cat", "--", &step.log], None)?;
+        let text = read
+            .success()
+            .then(|| String::from_utf8_lossy(&read.stdout).into_owned());
+        if read.stdout_cut {
+            event(log, "check_log_cut", json!({"bytes": MAX_LOG}))?;
+        }
+        testing::merge(&mut found, testing::read(task, text.as_deref(), &outcome));
+        texts.extend(text);
     }
-    argv.extend(["-O".to_owned(), CTEST_LOG.to_owned()]);
-    let outcome = sandbox.run(&argv, Kind::Build, log)?;
-    let read = exec(sandbox, &["cat", "--", CTEST_LOG], None)?;
-    let text = if read.success() {
-        String::from_utf8_lossy(&read.stdout).into_owned()
-    } else {
-        outcome.output
-    };
-    if read.stdout_cut {
-        event(log, "check_log_cut", json!({"bytes": MAX_LOG}))?;
-    }
-    let found = results::ctest_results(&text);
+    let only = only.map(|names| names.join("|"));
     event(
         log,
         "check_tests",
@@ -445,12 +433,12 @@ fn ctest(
             "results": found.iter().map(|(k, v)| (k.clone(), describe(v))).collect::<BTreeMap<_, _>>(),
         }),
     )?;
-    log_failures(sandbox, task, only, &found, log)?;
+    log_failures(sandbox, task, only.as_deref(), &found, &texts, log)?;
     Ok(found)
 }
 
-/// Logs the own output of the tests that didn't pass, from CTest's
-/// `LastTest.log`. The summary CTest prints doesn't include it, and adding
+/// Logs the own output of the tests that didn't pass. For CTest it comes from
+/// `LastTest.log`: the summary CTest prints doesn't include it, and adding
 /// `--output-on-failure` would let a test print result lines of its own
 /// into the text the results are read from. This goes to the log only:
 /// the agent has stopped by now.
@@ -459,6 +447,7 @@ fn log_failures(
     task: &Task,
     only: Option<&str>,
     found: &BTreeMap<String, TestState>,
+    texts: &[String],
     log: &mut EventLog,
 ) -> Result<(), String> {
     let failed: Vec<&str> = found
@@ -470,23 +459,33 @@ fn log_failures(
     if failed.is_empty() {
         return Ok(());
     }
-    let path = format!("{}/{LAST_TEST_LOG}", task.test_dir);
-    let read = exec(sandbox, &["cat", "--", &path], None)?;
-    let fields = if read.success() {
-        let text = String::from_utf8_lossy(&read.stdout);
-        let outputs = results::test_outputs(&text, &failed, MAX_TEST_OUTPUT);
-        let not_found: Vec<&str> = failed
-            .iter()
-            .copied()
-            .filter(|n| !outputs.contains_key(*n))
-            .collect();
-        json!({"only": only, "output": outputs, "not_found": not_found})
-    } else {
-        json!({
-            "only": only,
-            "tests": failed,
-            "error": format!("cannot read {path}: {}", read.stderr.trim()),
-        })
+    let outputs = match &task.tests {
+        Tests::Gbuild { .. } => {
+            testing::cppunit_outputs(&texts.join("\n"), &failed, MAX_TEST_OUTPUT)
+        }
+        Tests::Ctest { dir } => {
+            let path = format!("{dir}/{LAST_TEST_LOG}");
+            let read = exec(sandbox, &["cat", "--", &path], None)?;
+            if !read.success() {
+                let fields = json!({
+                    "only": only,
+                    "tests": failed,
+                    "error": format!("cannot read {path}: {}", read.stderr.trim()),
+                });
+                return event(log, "check_failures", fields);
+            }
+            let text = String::from_utf8_lossy(&read.stdout);
+            results::test_outputs(&text, &failed, MAX_TEST_OUTPUT)
+        }
     };
-    event(log, "check_failures", fields)
+    let not_found: Vec<&str> = failed
+        .iter()
+        .copied()
+        .filter(|n| !outputs.contains_key(*n))
+        .collect();
+    event(
+        log,
+        "check_failures",
+        json!({"only": only, "output": outputs, "not_found": not_found}),
+    )
 }

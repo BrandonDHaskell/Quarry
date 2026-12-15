@@ -11,6 +11,7 @@ pub mod gaming;
 pub mod measure;
 pub mod results;
 pub mod scope;
+pub mod testing;
 pub mod verify;
 
 pub use verify::Verdict;

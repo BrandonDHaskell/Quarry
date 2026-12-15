@@ -172,7 +172,7 @@ fn testing_line(line: &str) -> Option<&str> {
 
 /// Keeps the first and last `max / 2` bytes of `text`, on character
 /// boundaries, with a note of how much was left out.
-fn cut_middle(text: &str, max: usize) -> String {
+pub(crate) fn cut_middle(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_owned();
     }

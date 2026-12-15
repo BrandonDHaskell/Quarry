@@ -47,8 +47,8 @@ Work in this order.
 - [ ] Confirm that nothing rebuilds when nothing has changed, including in a slot's copy.
 
 **3. Teach the harness**
-- [ ] Support gbuild: build one module, and report compiler errors.
-- [ ] Support CppUnit: run one test program or one test, and list what passed and failed. Finding no tests counts as a failure.
+- [x] Support gbuild: build one module, and report compiler errors.
+- [x] Support CppUnit: run one test program or one test, and list what passed and failed. Finding no tests counts as a failure.
 - [ ] Set up the environment LibreOffice's tests expect, including running without a display.
 - [ ] Confirm `search` leaves out build output and finishes within its time limit.
 - [ ] Protect the module's tests and the files that list them. The final check restores all original tests.
@@ -190,3 +190,10 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - **One changed file** (`zcodec.cxx`), with 8 CPUs and 16 GB: compiled, linked and tested in 6 s.
   - **The first bug is real in this build.** With the hidden test added, the old code fails only `testSmallOutputBuffer` (49,152 of 100,000 bytes, as the fix's description says). With the fix, all 103 tests pass. Each was run once; admission still needs its six runs.
   - **A failed test prints "finished" too,** as expected from the source, and its program ends with an error. An unknown test name is also an error, with no test run.
+- **gbuild in the harness, December 14, 2026:**
+  - `assay`'s `testing.rs` holds the one interface. CMake tasks keep the same commands and wording, which a test checks.
+  - The finished build holds an old test log, so it's deleted before each run. A compile error then gives no results instead of the old ones.
+  - The tested code prints into the same log as the test runner. A pass therefore also needs the program's exit code and its last line, `OK (N)`, to agree with the tests seen.
+  - A task's time limit applies to a whole test program, which holds many tests. The test that was running is reported as `Timeout`.
+  - The queue plans memory with each task's own limit.
+  - Checked on a stand-in project in real containers, not yet on LibreOffice itself. These container tests don't run in CI.
