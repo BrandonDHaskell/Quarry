@@ -146,6 +146,9 @@ pub struct Task {
     pub expected_tests: Vec<String>,
     pub protected: Vec<String>,
     pub limits: Limits,
+    /// Whether the task file sets `max_minutes` itself. The queue's own time
+    /// limit is only for tasks that don't.
+    pub sets_max_minutes: bool,
     pub resources: Resources,
     pub hidden: Option<Hidden>,
     /// Behaviour tests, shaped like the hidden test. The final check runs
@@ -357,6 +360,7 @@ impl Task {
             expected_tests: f.expected_tests,
             protected: f.protected,
             limits,
+            sets_max_minutes: f.limits.max_minutes.is_some(),
             resources,
             hidden,
             assay,

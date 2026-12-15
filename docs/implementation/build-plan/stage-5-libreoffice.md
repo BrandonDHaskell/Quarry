@@ -219,6 +219,7 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - Both known answers were right, run side by side: LibreOffice's own fix got `verified_success` in 1 min 14 s, and the wrong fix got `failed` in 1 min 39 s. The hidden test caught it, with the same 49,152 of 100,000 bytes as the old code.
   - Nothing the agent was given, in either run, named the hidden test.
   - The logs don't record how long a stop takes, so they can't show whether the longer wait was needed this time.
+  - Found while checking for part 6: the queue replaced every task's time limit with its own 2 hours, so a 4-hour task would have been cut short. Its limit now applies only to a task that doesn't set one.
   - This is also Stage 3's safety gate, passed with the new image: the checklist, then the known fix replayed, on the same release. Stopping the desktop before Qwen runs is part of part 6.
 - **Quarry's diff, December 15, 2026:** 18 s on the finished build, with 8 CPUs. It's made once, at the end of a run, so it stays as it is. It showed an edited, added, deleted and re-permissioned file, and nothing else.
 - **What the diff check found:** every build writes `external/tarballs/fetch.log`, so a task lists that folder as build output too. The diff also left out every folder named `build`, which suits CMake, but LibreOffice has nine source files in such folders. For gbuild it now leaves out only what the task lists.

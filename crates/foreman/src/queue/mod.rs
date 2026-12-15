@@ -66,7 +66,7 @@ pub struct Options {
     /// source snapshot and the slot's copy, and loads the image.
     pub prepare: Option<PathBuf>,
     pub url: String,
-    /// Each agent's time limit.
+    /// The time limit for a task that doesn't set its own.
     pub max_minutes: u64,
     /// An agent's memory limit, which the next start must fit, for a task
     /// that doesn't set its own.
@@ -760,9 +760,11 @@ impl<'a> Queue<'a> {
             .arg(&self.o.out)
             .arg("--stop-file")
             .arg(self.o.state_dir.join("stop").join(&run))
-            .args(["--max-minutes", &self.o.max_minutes.to_string()])
             .args(["--seed", &seed.to_string()])
             .args(["--url", &self.o.url]);
+        if !task.sets_max_minutes {
+            command.args(["--max-minutes", &self.o.max_minutes.to_string()]);
+        }
         if let Some(export) = &self.o.export {
             command.arg("--export").arg(export);
         }
@@ -1036,12 +1038,10 @@ fn lock_file(path: &Path) -> Result<File, String> {
         .truncate(false)
         .open(path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(std::fs::TryLockError::WouldBlock) => {
-            Err(format!("another queue or trial holds {}", path.display()))
-        }
-        Err(std::fs::TryLockError::Error(e)) => Err(format!("cannot lock {}: {e}", path.display())),
+    match pit::try_lock_briefly(&file) {
+        Ok(true) => Ok(file),
+        Ok(false) => Err(format!("another queue or trial holds {}", path.display())),
+        Err(e) => Err(format!("cannot lock {}: {e}", path.display())),
     }
 }
 

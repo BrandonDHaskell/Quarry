@@ -218,6 +218,23 @@ fn runs_every_task_in_name_order_up_to_the_limit_at_once() {
 }
 
 #[test]
+fn a_tasks_own_time_limit_wins_over_the_queues() {
+    let s = setup(1);
+    s.task("a-own", "pass");
+    s.task("b-default", "pass");
+    let file = s.options.intake.join("a-own/task.json");
+    let mut task: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    task["limits"] = json!({"max_minutes": 240});
+    fs::write(&file, task.to_string()).unwrap();
+    assert_eq!(s.run(&mut host()).0.unwrap(), Ended::Empty);
+    let started = s.out("started");
+    let line = |name: &str| started.lines().find(|l| l.starts_with(name)).unwrap();
+    // The harness reads the task's own limit from its file.
+    assert!(!line("a-own").contains("--max-minutes"), "{started}");
+    assert!(line("b-default").contains("--max-minutes 120"), "{started}");
+}
+
+#[test]
 fn each_slots_steps_can_be_followed_and_old_ones_are_removed() {
     let s = setup(1);
     s.task("a-task", "pass");
