@@ -1,0 +1,27 @@
+# Toolchain for LibreOffice, used by the Quarry sandbox (Stage 5). It holds
+# tools only: the source and its finished build are the sandbox's snapshot.
+# The base is pinned by digest. Package versions follow Debian trixie at build
+# time; the build records them in /usr/share/quarry/packages.txt.
+FROM docker.io/library/debian:trixie@sha256:d5ce19d4736f0ebbacd686d1040271a5aeb0cc920f5990c1bfae1717627f0674
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      g++ make autoconf automake libtool pkgconf bison flex gperf nasm ninja-build \
+      patch file zip unzip bzip2 xz-utils \
+      perl libarchive-zip-perl python3 \
+      xsltproc libxml2-utils \
+      libfontconfig-dev libfreetype-dev libnss3-dev fonts-dejavu-core \
+      curl ca-certificates git ripgrep \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /usr/share/quarry \
+ && dpkg-query -W -f '${Package} ${Version}\n' > /usr/share/quarry/packages.txt
+
+# LibreOffice looks up the current user by name, so each slot's user has one.
+RUN for slot in 0 1 2 3; do \
+      id=$((10001 + slot)); \
+      echo "agent$slot:x:$id:$id::/home/agent:/bin/sh" >> /etc/passwd; \
+      echo "agent$slot:x:$id:" >> /etc/group; \
+    done
+
+LABEL org.opencontainers.image.title="quarry-libreoffice" \
+      org.opencontainers.image.description="Toolchain for LibreOffice in the Quarry sandbox"
