@@ -62,7 +62,7 @@ Work in this order.
   - six runs of each all agree
 - [ ] Make it say why it rejected a task, and leave nothing behind when it does.
 - [ ] Use it to prepare both bugs. Keep each fix and hidden test away from Qwen.
-- [ ] Draft Qwen's instructions, and have the maintainer check they don't give away the fix.
+- [x] Draft Qwen's instructions, and have the maintainer check they don't give away the fix.
 - [ ] Set the limits from the measurements below.
 - [ ] Rerun the sandbox checks with the new image, and pass Stage 3's safety gate again.
 - [ ] Let Qwen make up to three attempts, one at a time.
@@ -218,4 +218,5 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - **Stricter than the design:** it rejects a test that doesn't build before the fix, since Qwen can't guess a name that only the fix adds. It also rejects a task with an unsteady test, instead of dropping the test. With 231 fixes to choose from, that's affordable.
   - **Not done:** the design's run in random order, which LibreOffice's test runner doesn't offer. Tests in more than one folder are rejected, because a hidden test goes in one.
   - Checked on stand-in projects, for gbuild and CMake, in real containers.
+- **Qwen's instructions for both bugs** were checked and approved by the maintainer on December 15, 2026. They give the symptom and the module, not the file, fix or test.
 - **Still to measure:** the "does nothing" rebuild check in a slot's copy, as `quarry`.
