@@ -61,7 +61,7 @@ A task folder holds `task.json`, `source` (an intake repo and commit), `hidden/`
 |---|---|
 | 1 | `scripts/foreman/stage-task.sh TASK_FOLDER NAME --queue` for each task, as yourself; add `--attempts N` (1 to 8) for several attempts at one task |
 | 2 | `sudo systemctl start --no-block quarry-queue@2` (or `@1`, `@4`) |
-| 3 | Progress: `cat /home/quarry-export/queue/status.txt`, or `sudo journalctl -fu quarry-queue@2` |
+| 3 | Progress: `cat /home/quarry-export/queue/status.txt`, or `sudo journalctl -fu quarry-queue@2`. `scripts/foreman/watch.sh` shows both, and each agent's latest steps |
 | 4 | Ask one agent to stop and report: `scripts/foreman/queue-stop.sh RUN`; every agent: `scripts/foreman/queue-stop.sh all` |
 | 5 | Stop everything at once: `sudo systemctl stop 'quarry-queue@*'`; `sudo scripts/bedrock/task-service.sh containers` should then list nothing |
 | 6 | Results: `target/release/quarry queue results --status /home/quarry-export/queue` lists, per task, the attempts that passed the final check and raised no cheating-scan flag, smallest diff first, with each diff's exported path. The scan is a few text rules, so read each diff |

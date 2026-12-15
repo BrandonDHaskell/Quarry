@@ -22,6 +22,7 @@
 pub mod cli;
 mod results;
 mod state;
+mod steps;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -174,6 +175,15 @@ impl<'a> Queue<'a> {
             fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         }
         let lock = lock_file(&o.state_dir.join("queue.lock"))?;
+        // An earlier queue's steps would look like this one's.
+        for slot in 0..slots::MAX_SLOTS {
+            let old = steps::file(&o.status_dir, slot);
+            if let Err(e) = fs::remove_file(&old)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!("cannot remove {}: {e}", old.display()));
+            }
+        }
         let mut jobs = state::load(&o.state_dir.join("state.json"))?;
         for job in &mut jobs {
             if job.status == Status::Running {
@@ -509,6 +519,7 @@ impl<'a> Queue<'a> {
             job.verdict = verdict;
             job.note = note;
             self.say(&line);
+            self.save_steps(&name, &running, "ended after")?;
             if !model_down {
                 if is_error {
                     self.errors_in_a_row += 1;
@@ -797,7 +808,23 @@ impl<'a> Queue<'a> {
         Ok(())
     }
 
+    /// Writes the steps of the agent in a slot where the maintainer can
+    /// follow them.
+    fn save_steps(&self, name: &str, running: &Running, state: &str) -> Result<(), String> {
+        let slot = running.slot.number;
+        let page = steps::page(
+            (slot, name, &running.run),
+            state,
+            running.started.elapsed(),
+            &self.o.out.join(format!("{}.progress.txt", running.run)),
+        );
+        state::write_atomic(&steps::file(&self.o.status_dir, slot), page.as_bytes())
+    }
+
     fn save(&mut self) -> Result<(), String> {
+        for (name, running) in &self.running {
+            self.save_steps(name, running, "running")?;
+        }
         state::save(&self.o.state_dir.join("state.json"), &self.jobs)?;
         let available = self.host.mem_available().ok();
         if let Some(bytes) = available {

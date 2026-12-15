@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Opens tmux with what a run is doing: the queue, the model server, the
-# hardware and the services' log, beside a free shell. It only reads. Run it
-# as yourself on the trial host, over SSH or not; running it again returns to
-# the same view.
+# Opens tmux with what a run is doing. The first window has the queue, the
+# model server, the hardware and the services' log, beside a free shell; the
+# second has each agent's latest steps, a pane for each slot. Ctrl-b n moves
+# between windows, and Ctrl-b z fills the screen with one pane. It only reads.
+# Run it as yourself on the trial host, over SSH or not; running it again
+# returns to the same view.
 #
 #   scripts/foreman/watch.sh              open the view, or return to it
 #   scripts/foreman/watch.sh stop         close the view; runs carry on
 #   scripts/foreman/watch.sh queue|server|hardware|log   one part, here
+#   scripts/foreman/watch.sh agent SLOT   one agent's steps (SLOT is 0 to 3)
 #
 # The log part needs sudo, so it asks for your password.
 set -euo pipefail
@@ -16,17 +19,17 @@ STATUS=${QUARRY_STATUS:-/home/quarry-export/queue/status.txt}
 METRICS=${QUARRY_METRICS:-http://127.0.0.1:8000/metrics}
 self=$(readlink -f "$0")
 
-usage() { sed -n '7,9s/^# *//p' "$self" >&2; exit 2; }
+usage() { sed -n '/^#   scripts/s/^# *//p' "$self" >&2; exit 2; }
 
 # Text from a run may hold terminal control codes: keep plain characters only.
 plain() { LC_ALL=C tr -cd '\n -~'; }
 
 # Redraws what "$@" prints every 2 seconds, cut to the pane's size.
 redraw() {
-  local text rows cols
+  local text cols
   while true; do
-    text=$("$@" 2>&1) || true
     rows=$(tput lines) cols=$(tput cols)
+    text=$("$@" 2>&1) || true
     tput clear
     head -n "$((rows - 1))" <<<"$text" | cut -c "1-$cols"
     sleep 2
@@ -46,6 +49,18 @@ queue() {
   echo
   # A finished run's fourth field is its ID, which starts with its UTC time.
   awk 'NR > 1 && ($2 == "done" || $2 == "stopped")' <<<"$text" | sort -r -k 4,4
+}
+
+# The two heading lines of an agent's page, then as many of its newest steps
+# as fit in the pane.
+agent() {
+  local text
+  if ! text=$(plain 2>/dev/null <"$(dirname "$STATUS")/steps-$1.txt"); then
+    echo "SLOT $1  no agent yet"
+    return
+  fi
+  head -n 2 <<<"$text"
+  tail -n +3 <<<"$text" | tail -n "$((rows > 4 ? rows - 4 : 1))"
 }
 
 server() {
@@ -118,7 +133,7 @@ log() {
 }
 
 open() {
-  local top left right
+  local top left right slot
   command -v tmux >/dev/null || { echo "watch.sh: tmux isn't installed" >&2; exit 1; }
   # A terminal this host has no definition for would stop tmux from starting.
   if ! infocmp "${TERM:-}" >/dev/null 2>&1; then export TERM=xterm-256color; fi
@@ -129,6 +144,12 @@ open() {
     left=$(tmux split-window -v -l 50% -P -F '#{pane_id}' -t "$top" "exec '$self' log")
     right=$(tmux split-window -v -l 80% -P -F '#{pane_id}' -t "$right" "exec '$self' hardware")
     right=$(tmux split-window -v -l 80% -P -F '#{pane_id}' -t "$right" -c "$(readlink -f "$(dirname "$self")/../..")")
+    tmux rename-window -t "$top" run
+    right=$(tmux new-window -d -P -F '#{pane_id}' -t "=$SESSION:" -n agents "exec '$self' agent 0")
+    for slot in 1 2 3; do
+      right=$(tmux split-window -d -P -F '#{pane_id}' -t "$right" "exec '$self' agent $slot")
+      tmux select-layout -t "$right" tiled >/dev/null
+    done
     # Start in the log, which may be waiting for a password.
     tmux select-pane -t "$left"
   fi
@@ -136,11 +157,16 @@ open() {
   else exec tmux attach-session -t "=$SESSION"; fi
 }
 
-[ $# -le 1 ] || usage
+if [ "${1:-}" = agent ]; then
+  [[ $# = 2 && $2 =~ ^[0-3]$ ]] || usage
+else
+  [ $# -le 1 ] || usage
+fi
 case ${1:-open} in
   open) open ;;
   stop) tmux kill-session -t "=$SESSION" ;;
   queue | hardware) redraw "$1" ;;
+  agent) redraw agent "$2" ;;
   server) server_loop ;;
   log) log ;;
   *) usage ;;

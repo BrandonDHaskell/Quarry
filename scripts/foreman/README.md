@@ -12,4 +12,4 @@ Scripts of [`foreman`](../../crates/foreman/README.md), which runs work. The set
 | `stage-task.sh` | the maintainer | Stages a task folder for the task service or the queue |
 | `stage-recheck.sh` | the maintainer | Stages waiting diffs to recheck against a new commit |
 | `queue-stop.sh` | the maintainer | Asks one agent, or every agent, to stop and report |
-| `watch.sh` | the maintainer | Opens `tmux` with the queue, the model server, the hardware, the services' log and a free shell. It only reads; `watch.sh stop` closes it, and runs carry on |
+| `watch.sh` | the maintainer | Opens `tmux` with the queue, the model server, the hardware, the services' log and a free shell, and a second window with each agent's latest steps. It only reads; `watch.sh stop` closes it, and runs carry on |
