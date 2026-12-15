@@ -623,7 +623,7 @@ impl Sandbox {
 
     fn stop(&mut self) -> Result<(), String> {
         if self.state == State::Running {
-            self.podman.call(["stop", "--time=0", &self.name])?;
+            self.podman.stop_now(&self.name)?;
             self.state = State::Stopped;
         }
         Ok(())
@@ -718,7 +718,7 @@ impl Sandbox {
             0,
             // Killing `podman run` would leave the container running. If
             // this fails too, removal finds it by its slot label.
-            || drop(podman.call(["rm", "--force", "--time=0", &helper_name])),
+            || drop(podman.remove_now(&[&helper_name])),
         )
         .map_err(|e| format!("cannot run podman: {e}"))
     }
@@ -871,6 +871,9 @@ fn write(log: &mut EventLog, step: u64, event: &str, fields: Value) -> Result<()
 }
 
 fn restart(podman: &Podman, name: &str) -> Result<(), String> {
+    // Stopped first, on its own: a restart that fails because the container
+    // is slow to die can't be repeated.
+    podman.stop_now(name)?;
     podman.call(["restart", "--time=0", name]).map(drop)
 }
 
@@ -1067,9 +1070,7 @@ fn remove_slot_containers(podman: &Podman, slot: &Path) -> Result<usize, String>
     let ids = podman.call(["ps", "--all", "--quiet", "--filter", &filter])?;
     let ids: Vec<&str> = ids.split_whitespace().collect();
     if !ids.is_empty() {
-        let mut args = vec!["rm", "--force", "--time=0", "--"];
-        args.extend(&ids);
-        podman.call(args)?;
+        podman.remove_now(&ids)?;
     }
     Ok(ids.len())
 }
