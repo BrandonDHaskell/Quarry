@@ -2,7 +2,7 @@
 
 **Goal:** Qwen completes one small LibreOffice fix.
 
-**Status:** Not started
+**Status:** Plan filled in on December 14, 2026; waiting for the maintainer's approval
 
 **Needs:** Stage 4 finished, and the LibreOffice clone.
 
@@ -76,6 +76,54 @@ Work in this order.
 **6. Run agents in parallel**
 - [ ] Work out how many LibreOffice agents fit in memory, and test that number.
 
+## How it will work
+
+Filled in on December 14, 2026, from LibreOffice's source at the base version (`aa5c21e8b181`, just before the first fix) and Quarry's code. Nothing has been built yet, so times and sizes are still to be measured.
+
+**The build**
+- **In the source folder, at `/w`.** That is the path agents see. LibreOffice's `.gitignore` already lists its output (`workdir`, `instdir`, the configure files), so `search`, which honours it, leaves the output out.
+- **Configuration:** a release build with no debug information, and no desktop interface (`--disable-gui`), Java, help, translations, SDK, online updates or database drivers. Libraries stay separate (no `--enable-mergelibs`), so a change relinks one library. The exact list is settled by the first build and kept in a file beside the image's.
+- **A small build first.** `make CppunitTest_tools_test` builds one test program and only what it needs. It proves the image, the downloads and the test format before the full build.
+- **Image:** Debian trixie, as for `polyfetch`, with its GCC 14 (LibreOffice needs 13 or newer). It names four users, 10001 to 10004, one for each slot, because LibreOffice looks up the current user by name.
+
+**Downloads**
+- LibreOffice's list has 147 checksums, but a build fetches only what its configuration needs. LibreOffice's own `make fetch` downloads them and checks each SHA-256.
+- This is the only step with network access. The maintainer approves the list of files and sizes first. Every build after it runs with no network.
+
+**The finished build as the source**
+- The base version is checked out with no Git history and built, and the whole folder becomes the read-only snapshot.
+- The final check then needs no new kind of copy: a fresh sandbox over that snapshot is a fresh copy of the finished build.
+- `make` compares file times, so every copy must keep them exactly. `tar`'s default format drops fractions of a second, so the copy to `quarry` uses its `posix` format. The check is that a build in each slot's copy does nothing.
+
+**Teaching the harness**
+- **A build system setting** in `task.json`: `cmake` (the default, so existing tasks don't change) or `gbuild`. The agent's `run_tests` and the final check each call CTest themselves today; both will use one shared piece of code in `assay` for either system.
+- **Test results.** Each test prints `[_RUN_____] Class::test` and `Class::test finished in: Nms`, to `workdir/CppunitTest/NAME.test.log`. The second line also appears for a test that failed, so a pass needs the finished line, no failure reported for that test, and a program that exits with 0. A test with no finished line counts as not run.
+- **One test alone:** `CPPUNIT_TEST_NAME`, which matches the end of a test's name. gbuild doesn't rerun a test that already passed, so its result file is deleted first.
+- **Sandbox limits per task.** Memory, CPUs and build time are fixed in the code today (8 GB, 4 CPUs, 10 minutes). `task.json` gains them, with upper bounds.
+- **The diff.** It adds every file to a temporary Git repository twice, and ignores `.gitignore` on purpose. The task must therefore list the build output to leave out. If 150,000 files still take too long, the diff reads only what the agent's layer changed.
+- **The hidden test** replaces the whole test file with the fixed version's. `hidden` can already do that. The test file and its `.mk` file are protected.
+
+**The prepare command:** `quarry task admit`, in `foreman`. It takes the fix's commit and the prepared base, splits the fix from its test, and runs the checks in work item 4. It writes the task folder only if all pass.
+
+## Order of work
+
+Each part is one pull request, and each ends with something checked.
+
+| Part | What | Ends when | Needs from the maintainer |
+|---|---|---|---|
+| 1 | Image, configuration and downloads; the small build | `tools_test` passes offline | Approval of the packages and downloads |
+| 2 | The full build, measured | Nothing rebuilds when nothing changed; limits are set | Approval of a long build, with the model server stopped |
+| 3 | `gbuild` in the harness, limits per task, diff exclusions | Tests pass on a small stand-in project in CI | Review |
+| 4 | `quarry task admit` | Both bugs are accepted, and a task whose test doesn't fail first is rejected | Review of the instructions Qwen gets |
+| 5 | Copy to `quarry`, live view of each agent's steps | The checklist and the known fix pass as `quarry` | Host steps |
+| 6 | Up to three attempts by Qwen | The fix check under "Done when" | Host runs, reading the diffs |
+| 7 | `symbol`, then agents in parallel | Both measured | Host runs |
+
+## Decisions for the maintainer
+
+- **Where the first builds run.** Recommended: in the sandbox under the maintainer's account, started by Claude, then copied to `quarry` once. Building as `quarry` instead avoids the copy, but each failed attempt would need the maintainer.
+- **Release or debug build.** Recommended: release. A debug build also checks LibreOffice's internal assertions, but is larger and slower. Both bugs' tests should fail in a release build, which admission will confirm.
+
 ## Limits
 
 Start with these for the test builds, then replace them with measured values. An agent's limit is the measured need plus half again.
@@ -130,3 +178,4 @@ Nothing is sent to the LibreOffice project in this stage.
   - A script in the clone, `bin/gbuild-to-ide`, reads the build information clangd needs.
   - Since August, 231 fixes changed one or two source files along with a C++ test, so there are plenty of future tasks.
 - **Possible head start:** Qwen may have seen the fix in training. That's fine here, but benchmark tasks need to account for it.
+- **Order changed, December 14, 2026:** the harness work can be tested on a stand-in project, so it doesn't wait for the full build. The work items above keep their numbers; "Order of work" says what is built when.
