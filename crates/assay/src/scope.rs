@@ -6,7 +6,9 @@
 //!
 //! The functions come from Git's hunk headers, which name the line before a
 //! hunk that starts a definition. A hunk that spans two functions names only
-//! the first, so this can miss one, never invent one.
+//! the first, so this can miss one, never invent one. Functions are read
+//! only from C and C++ files: a build file's `target_link_libraries(...)`
+//! looks like a definition but isn't one. Flags are read from every file.
 
 use std::collections::BTreeSet;
 
@@ -46,10 +48,13 @@ pub fn of(diff: &str, task_scope: Option<&task::Scope>) -> Scope {
     // line falls outside a function the diff adds.
     let mut header: Option<String> = None;
     let mut in_new_function = false;
+    let mut code_file = false;
     for line in diff.lines() {
         if let Some(rest) = line.strip_prefix("diff --git ") {
             in_hunk = false;
+            code_file = false;
             if let Some((_, b)) = rest.split_once(" b/") {
+                code_file = is_code_file(b);
                 files.insert(b.to_owned());
             }
         } else if let Some(rest) = line.strip_prefix("@@") {
@@ -58,10 +63,14 @@ pub fn of(diff: &str, task_scope: Option<&task::Scope>) -> Scope {
             // "@@ -59,7 +59,9 @@ Config parse_args(int argc, char** argv) {"
             header = rest
                 .split_once("@@")
+                .filter(|_| code_file)
                 .and_then(|(_, context)| function_name(context.trim()));
         } else if in_hunk && (line.starts_with('+') || line.starts_with('-')) {
             let text = &line[1..];
             flags.extend(flags_in(text));
+            if !code_file {
+                continue;
+            }
             if line.starts_with('+')
                 && let Some(name) = defined_function(text)
             {
@@ -86,7 +95,7 @@ pub fn of(diff: &str, task_scope: Option<&task::Scope>) -> Scope {
             {
                 functions.insert(name.clone());
             }
-        } else if in_hunk && line.starts_with(' ') {
+        } else if in_hunk && code_file && line.starts_with(' ') {
             // Context ends a function the diff was adding, and a definition
             // in the context is where the following changes fall.
             in_new_function = false;
@@ -116,6 +125,18 @@ pub fn of(diff: &str, task_scope: Option<&task::Scope>) -> Scope {
         flags: cap(flags),
         beyond_task,
     }
+}
+
+/// Whether `path` is a C or C++ source or header, the only files whose
+/// functions are read.
+fn is_code_file(path: &str) -> bool {
+    const EXTENSIONS: [&str; 10] = [
+        "c", "cc", "cpp", "cxx", "c++", "h", "hh", "hpp", "hxx", "ipp",
+    ];
+    std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 /// The name in a hunk header's context, `std::vector<Record> run(const
@@ -287,6 +308,43 @@ diff --git a/src/clamp.cpp b/src/clamp.cpp
         assert_eq!(defined_function("parse_int(v, n);"), None);
         assert_eq!(defined_function("int n = parse(v);"), None);
         assert_eq!(defined_function("#define F(x) x"), None);
+    }
+
+    #[test]
+    fn reads_functions_only_from_c_and_cpp_files() {
+        let diff = "\
+diff --git a/clients/cpp/tests/CMakeLists.txt b/clients/cpp/tests/CMakeLists.txt
+--- a/clients/cpp/tests/CMakeLists.txt
++++ b/clients/cpp/tests/CMakeLists.txt
+@@ -3,2 +3,3 @@ add_executable(parse_test parse_test.cpp)
+ target_link_libraries(parse_test PRIVATE polyfetch_core)
++add_test(NAME parse COMMAND parse_test --timeout 5)
++target_link_libraries(timeout_test PRIVATE fake_core)
+diff --git a/clients/cpp/include/net.hpp b/clients/cpp/include/net.hpp
+--- a/clients/cpp/include/net.hpp
++++ b/clients/cpp/include/net.hpp
+@@ -1,2 +1,5 @@
++inline int clamp(int v) {
++    return v;
++}
+";
+        let task = task::Scope {
+            functions: vec!["parse_args".to_owned()],
+            flags: vec!["--timeout".to_owned()],
+        };
+        let s = of(diff, Some(&task));
+        assert_eq!(
+            s.files,
+            [
+                "clients/cpp/include/net.hpp",
+                "clients/cpp/tests/CMakeLists.txt"
+            ]
+        );
+        assert!(s.functions.is_empty(), "{s:?}");
+        assert_eq!(s.new_functions, ["clamp"]);
+        assert_eq!(s.flags, ["--timeout"]);
+        assert_eq!(s.beyond_task, Some(Beyond::default()));
+        assert!(is_code_file("a/b.CPP") && is_code_file("x.h") && !is_code_file("CMakeLists.txt"));
     }
 
     #[test]

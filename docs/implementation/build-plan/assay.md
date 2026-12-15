@@ -2,7 +2,7 @@
 
 **Goal:** know more about a diff than "its tests pass". Did the agent say it was done when it wasn't? Does the checker give the right verdict for diffs whose answer is known? How does the fix behave beyond the task's tests, and how far does it reach beyond the bug?
 
-**Status:** In progress. Plan approved by the maintainer on December 14, 2026.
+**Status:** Done, December 14, 2026. Plan approved by the maintainer the same day.
 
 **Needs:** the named parts ([components-refactor.md](components-refactor.md)). Stage 4 is done.
 
@@ -44,7 +44,7 @@ Stage 4's sixteen speed runs all ended `verified_success`, yet one concurrency f
   - a hang, an endless loop, `failed`.
   - A container test checks each against its expected verdict.
 - [x] `quarry task recheck --expect FILE`: a file of diff names and expected verdicts. The recheck ends with an error on any mismatch and lists each one.
-- [ ] Write an answer key for each `polyfetch` task in its private folder. Rechecking it is part of checking a new release.
+- [x] Write an answer key for each `polyfetch` task in its private folder. Rechecking it is part of checking a new release.
 - [x] Give the final check a per-test time limit (CTest's `--timeout`; a task may set its own, default 300 seconds). A hung test then fails as that test's `Timeout`, instead of the whole check running into the 10-minute build limit.
 
 **3. Behaviour tests**
@@ -138,4 +138,9 @@ Stage 4's sixteen speed runs all ended `verified_success`, yet one concurrency f
   - The sweep now clears a slot's layers only if containers were still there, so a slot its run just cleaned is released at once.
   - A run now waits up to 30 seconds for its own slot's lock. A slot really held by another run is still refused, after the wait.
   - The queue's prepare step now gets the same retry as the harness for a script that is briefly busy, which a queue test hit in the same runs.
-
+- **Checked on the trial host, December 14, 2026,** on release `assay-1` (`4c72128`), after the checklist passed with 0 failures:
+  - **Answer keys, as `quarry`:** both `polyfetch` keys got 5 of 5 expected verdicts. The reference fixes passed both behaviour tests. Both imitations stayed `verified_success` and failed the same behaviour test as before, with the test's own output in the log.
+  - **Scope:** the timeout key's overclaim diff, which also changes `--concurrency`, lists that flag as beyond the task.
+  - **One Qwen run per task:** both `verified_success`, in 20 and 22 seconds. In both, the claim agrees with the verdict and is `checked`, both behaviour tests pass, and nothing lies beyond the task. The concurrency fix changes 5 lines, the timeout fix 2. Two runs show that the measures are recorded, not how often Qwen gets these tasks right.
+  - **Older reports:** `quarry queue results` still reads the Stage 4 runs beside the new ones.
+- **Scope reads functions only from C and C++ files, December 14, 2026:** on both tamper diffs it listed `target_link_libraries`, from the tests' `CMakeLists.txt`, as a function beyond the task. Fixed after `assay-1`, so the results above are from before the fix. Files and flags are still read from every file.
