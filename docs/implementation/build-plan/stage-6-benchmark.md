@@ -103,11 +103,12 @@ Each part gets its own document when its work begins.
 
 *Design step 10. Only if the maintainer wants to contribute.*
 
-**Check the rules first,** because they're changing quickly. These come from news reports and mailing lists, not the official policies:
+**Check the rules first,** because they're changing quickly. LibreOffice's and Firefox's are from their official policies, read December 14, 2026; KDE's is from news reports and mailing lists:
 
-| Project | Reported in late 2026 |
+| Project | Rules |
 |---|---|
-| LibreOffice | Permission is needed before using an AI model for development, its use must be disclosed, and every changed line explained. AI can't write commit messages or bug reports |
+| [LibreOffice](https://wiki.documentfoundation.org/Development/AI_policy) | The Engineering Steering Committee must give permission first, and the request must point to non-trivial contributions already made. AI use must be disclosed in the commit message, and every changed line explained. AI can't write code comments, commit messages or bug reports, or solve "easy hacks". It isn't allowed in document filters, interoperability, or code for platforms the contributor can't access |
+| [Firefox](https://firefox-source-docs.mozilla.org/contributing/ai-coding.html) | AI tools are allowed, with no permission step. The contributor must review, understand and be able to explain every change, and keep patches small. Beginner bugs are for people learning the code |
 | KDE | No settled policy found. Guidelines are being drafted, and some projects refuse AI-written code |
 
 - [ ] Read the official policy of each project, and ask its maintainers if it's unclear. If it says no, stop.

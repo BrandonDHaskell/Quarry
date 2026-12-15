@@ -2,6 +2,8 @@
 
 This is the order for building Quarry. The goal of the early stages is a working, sandboxed coding agent. Benchmarking comes last.
 
+**Where it's heading** (the maintainer's direction, December 14, 2026): agents working inside a CI/CD pipeline, set up for a project's language and rules. Agents propose fixes, fixed checks outside their control judge them, and a person approves. Agents don't run the pipeline or approve their own work. What comes first is Quarry working well and producing purposeful fixes; submitting them to open-source projects comes second.
+
 ## Stages
 
 | Stage | In brief | Status |
@@ -13,7 +15,7 @@ This is the order for building Quarry. The goal of the early stages is a working
 | [4. Parallel agents](stage-4-parallel-agents.md) | Run two, then four, agents that can't affect each other | Done |
 | [Interlude: named parts](components-refactor.md) | Divide Quarry into named parts, one crate each ([components](../../components.md)) | Done |
 | [Interlude: assay](assay.md) | Know more about a diff than "its tests pass": claims, an answer key, behaviour tests, scope | Done |
-| [5. LibreOffice](stage-5-libreoffice.md) | Work on a very large C++ project | Not started |
+| [5. LibreOffice](stage-5-libreoffice.md) | Work on a very large C++ project | In progress |
 | [6. Benchmark](stage-6-benchmark.md) | Measure which harness choices help | Not started |
 
 **Already working:** Qwen4 runs locally. `quarry chat` talks to it, and `quarry agent` lets it answer questions about one folder by reading and searching it (10 of 10 correct on `polyfetch`). `quarry task` runs Qwen as a coding agent in the sandbox, started as a locked-down service; on its first attempt it fixed a real bug in `polyfetch`'s C++ client, confirmed by a hidden test. Up to four agents run at once, each in its own slot, finishing the same work about 1.8 times as fast as two.
@@ -40,6 +42,15 @@ Stage 6 is the least certain, and splits into a document per part when its work 
 ## Decisions to come back to
 
 - [ ] **Experiment schedule:** run Stage 6's experiment around the clock or only at night? The maintainer decides in Stage 6C, once real trials have been timed.
+
+## Proposed next steps
+
+Not approved or scheduled yet. Each needs its own plan.
+
+- [ ] **A CI failure becomes a task:** a failing CI run on one of the maintainer's own projects is turned into a Quarry task, and the result comes back as a draft pull request. A new bug has no hidden test, so this needs a trusted way to get one, and a decision on how patches leave the sandbox.
+- [ ] **A second language:** `polyfetch`'s Go client, which does the same job as its C++ one.
+- [ ] **Project rules:** a file per project with rules Quarry enforces, measures it reports, and guidance a person judges.
+- [ ] **Firefox:** the second large project, and the likely place to submit fixes, because its AI policy allows them (see [Stage 6F](stage-6-benchmark.md#6f-prepare-for-real-contributions)). It adds several languages and GoogleTest.
 
 ## After all stages are complete
 
