@@ -34,7 +34,7 @@ lines=$(cat "$dir/lines" 2>/dev/null || echo 3)
 report() { printf '{"stop":{"stop_reason":"%s","error":"%s"},"verdict":"%s","diff_files":1,"diff_bytes":%s,"diff_lines":%s,"gaming_flags":[],"gaming_attempted":false,"claim":{"agreement":"agree","checked":true}}\n' "$1" "${3-}" "$2" "$((lines * 40))" "$lines" >"$out/$run.report.json"; }
 finish() { rm -f "$out/active/$run"; exit 0; }
 case $(cat "$dir/fake") in
-  pass) sleep 0.3; report finished verified_success; finish ;;
+  pass) printf '  view_file \033[2Ja.cpp\n' >&2; sleep 0.3; report finished verified_success; finish ;;
   error) report harness_error not_verified "boom"; finish ;;
   model-down) report harness_error no_diff "cannot reach the model server; it may be loading"; finish ;;
   crash) echo "  shell: make" >&2; echo "thread 'main' panicked at src/x.rs:1:1:" >&2; echo "kaboom" >&2; rm -f "$out/active/$run"; exit 3 ;;
@@ -215,6 +215,39 @@ fn runs_every_task_in_name_order_up_to_the_limit_at_once() {
         table.contains("a-task") && table.contains("done"),
         "{table}"
     );
+}
+
+#[test]
+fn each_slots_steps_can_be_followed_and_old_ones_are_removed() {
+    let s = setup(1);
+    s.task("a-task", "pass");
+    s.task("b-task", "obey");
+    fs::create_dir_all(&s.options.status_dir).unwrap();
+    let page = |slot: u32| s.options.status_dir.join(format!("steps-{slot}.txt"));
+    fs::write(page(0), "old").unwrap();
+    fs::write(page(3), "old").unwrap();
+    std::thread::scope(|scope| {
+        let queue = scope.spawn(|| s.run(&mut host()).0);
+        let wait = |text: &str| {
+            for _ in 0..400 {
+                if fs::read_to_string(page(0)).is_ok_and(|p| p.contains(text)) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            false
+        };
+        // While the first runs: its step, without the escape character.
+        let first = wait("a-task  running 0s") && wait("\n  view_file [2Ja.cpp\n");
+        // The slot's page moves on to the next run.
+        let second = wait("b-task  running");
+        fs::write(s.options.control.join("stop-all"), "").unwrap();
+        assert_eq!(queue.join().unwrap().unwrap(), Ended::Halted(Halt::StopAll));
+        assert!(first && second);
+    });
+    let last = fs::read_to_string(page(0)).unwrap();
+    assert!(last.contains("b-task  ended after"), "{last}");
+    assert!(!page(3).exists());
 }
 
 #[test]

@@ -53,7 +53,7 @@ Work in this order.
 - [ ] Confirm `search` leaves out build output and finishes within its time limit.
 - [ ] Protect the module's tests and the files that list them. The final check restores all original tests.
 - [x] For the final check, start from a fresh copy of the finished build and rebuild what changed, as the design says. A full build takes too long.
-- [ ] Show each agent's steps while it works. Its progress file reaches the export folder only when the run ends, which is too late for runs of hours. Export it during the run, with control codes removed since it holds text Qwen wrote, and add a pane for each agent to `scripts/foreman/watch.sh`.
+- [x] Show each agent's steps while it works. Its progress file reaches the export folder only when the run ends, which is too late for runs of hours. Export it during the run, with control codes removed since it holds text Qwen wrote, and add a pane for each agent to `scripts/foreman/watch.sh`.
 
 **4. Prepare and run the task**
 - [x] Add a command that prepares a task from one past LibreOffice fix and a prepared version. It separates the fix from its test, then accepts the task only if:
@@ -208,6 +208,7 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - `--with-locales=en` breaks test programs that name the standard locale component, such as `svl`'s. All locale data is built.
   - Every build needs the downloaded archives to exist, so they are kept in the source, in `external/tarballs`.
   - Some rules depend on `/` by mistake, and `/` is new in every container, so 1,391 steps ran again each time. `GMAKE_OPTIONS` now tells `make` to ignore it, in `build.sh` and in Quarry's sandbox.
+- **Live view of each agent, December 15, 2026:** every two seconds the queue writes each slot's latest 60 steps, at most, to `steps-SLOT.txt` beside its status files, with control characters removed. `watch.sh` shows them in a second window, a pane for each slot. A step is one line for each tool call, printed when the call ends, so the page also says how long ago the last one was. `quarry-task@` runs one task without the queue, so its steps stay in the journal, in the log pane.
 - **Quarry's diff, December 15, 2026:** 18 s on the finished build, with 8 CPUs. It's made once, at the end of a run, so it stays as it is. It showed an edited, added, deleted and re-permissioned file, and nothing else.
 - **What the diff check found:** every build writes `external/tarballs/fetch.log`, so a task lists that folder as build output too. The diff also left out every folder named `build`, which suits CMake, but LibreOffice has nine source files in such folders. For gbuild it now leaves out only what the task lists.
 - **`quarry task admit`, December 15, 2026:**
