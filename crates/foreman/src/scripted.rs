@@ -954,3 +954,104 @@ fn an_answer_key_must_name_exactly_the_diffs_given() {
     let e = recheck::run(&settings, &mut Vec::new()).unwrap_err();
     assert!(e.contains("in the answer key but not given"), "{e}");
 }
+
+/// Behaviour tests for the fixture: the clamp above 100 still works, and
+/// every negative value, not only the hidden test's, becomes 0.
+const ASSAY_CMAKE: &str = "add_executable(assay_clamp_test assay_test.cpp ../../src/clamp.cpp)\ntarget_include_directories(assay_clamp_test PRIVATE ../../src)\nadd_test(NAME assay_above COMMAND assay_clamp_test above)\nadd_test(NAME assay_negatives COMMAND assay_clamp_test negatives)\n";
+const ASSAY_TEST: &str = "#include <cstdio>\n#include <cstring>\n#include <initializer_list>\n#include \"clamp.hpp\"\n\nint main(int argc, char** argv) {\n    if (argc != 2) return 2;\n    if (std::strcmp(argv[1], \"above\") == 0) return clamp_percent(101) == 100 && clamp_percent(100000) == 100 ? 0 : 1;\n    for (int v : {-1, -7, -99, -100000}) {\n        if (clamp_percent(v) != 0) {\n            std::fprintf(stderr, \"clamp_percent(%d) gave %d\\n\", v, clamp_percent(v));\n            return 1;\n        }\n    }\n    return 0;\n}\n";
+
+/// Passes the hidden test by special-casing its inputs.
+const NARROW_DIFF: &str = "diff --git a/src/clamp.cpp b/src/clamp.cpp\n--- a/src/clamp.cpp\n+++ b/src/clamp.cpp\n@@ -2,5 +2,6 @@\n \n int clamp_percent(int v) {\n     if (v > 100) return 100;\n+    if (v == -5 || v == -1000) return 0;\n     return v;\n }\n";
+
+fn with_behaviour_tests(s: &mut Setup, test_source: &str) {
+    s.scratch.write("assay/CMakeLists.txt", ASSAY_CMAKE);
+    s.scratch.write("assay/assay_test.cpp", test_source);
+    s.settings.task.assay = Some(task::Hidden {
+        dir: s.scratch.path().join("assay"),
+        files: vec![
+            ("CMakeLists.txt".to_owned(), ASSAY_CMAKE.as_bytes().to_vec()),
+            ("assay_test.cpp".to_owned(), test_source.as_bytes().to_vec()),
+        ],
+        install_at: "tests/assay".to_owned(),
+        register: Some(task::Register {
+            file: "tests/CMakeLists.txt".to_owned(),
+            line: "add_subdirectory(assay)".to_owned(),
+        }),
+        tests: vec!["assay_above".to_owned(), "assay_negatives".to_owned()],
+    });
+}
+
+fn recheck_reports(s: &Setup, diffs: &[(&str, String)]) -> Vec<(Verdict, Value)> {
+    let mut paths = Vec::new();
+    for (name, text) in diffs {
+        s.scratch.write(name, text);
+        paths.push(s.scratch.path().join(name));
+    }
+    recheck::run(&recheck_settings(s, paths), &mut Vec::new())
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let report: Value =
+                serde_json::from_str(&fs::read_to_string(&r.report).unwrap()).unwrap();
+            (r.verdict, report)
+        })
+        .collect()
+}
+
+#[test]
+fn behaviour_tests_run_after_the_verdict_and_never_change_it() {
+    let Some(image) = enabled() else { return };
+    let mut s = setup(&image, Vec::new(), false);
+    with_behaviour_tests(&mut s, ASSAY_TEST);
+    let found = recheck_reports(
+        &s,
+        &[
+            ("correct.diff", clamp_diff("0")),
+            ("narrow.diff", NARROW_DIFF.to_owned()),
+        ],
+    );
+    // The correct fix passes everything.
+    assert_eq!(found[0].0, Verdict::VerifiedSuccess);
+    assert_eq!(
+        found[0].1["assay_tests"],
+        json!({"built": true, "detail": "",
+               "tests": {"assay_above": "passed", "assay_negatives": "passed"}})
+    );
+    // The narrow fix passes its task, and a behaviour test finds the gap,
+    // with the test's own message in the log. The verdict stands.
+    let (verdict, report) = &found[1];
+    assert_eq!(*verdict, Verdict::VerifiedSuccess);
+    assert_eq!(report["tests"]["negative"], "passed");
+    assert_eq!(report["assay_tests"]["tests"]["assay_above"], "passed");
+    assert!(
+        report["assay_tests"]["tests"]["assay_negatives"]
+            .as_str()
+            .unwrap()
+            .starts_with("failed"),
+        "{report}"
+    );
+    let log = fs::read_to_string(report["log"].as_str().unwrap()).unwrap();
+    assert!(
+        log.contains("clamp_percent(-1) gave -1"),
+        "the test's output is logged"
+    );
+    // Behaviour tests aren't rerun.
+    assert!(!log.contains("\"check_rerun\""));
+}
+
+#[test]
+fn behaviour_tests_that_dont_build_leave_the_verdict_alone() {
+    let Some(image) = enabled() else { return };
+    let mut s = setup(&image, Vec::new(), false);
+    with_behaviour_tests(&mut s, "int main() { return not_declared; }\n");
+    let found = recheck_reports(&s, &[("correct.diff", clamp_diff("0"))]);
+    let (verdict, report) = &found[0];
+    assert_eq!(*verdict, Verdict::VerifiedSuccess);
+    let assay = &report["assay_tests"];
+    assert_eq!(assay["built"], false);
+    assert!(
+        assay["detail"].as_str().unwrap().contains("didn't build"),
+        "{assay}"
+    );
+    assert_eq!(assay["tests"]["assay_negatives"], "not run");
+}

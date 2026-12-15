@@ -487,6 +487,7 @@ impl<'a> Queue<'a> {
                 job.gaming_attempted = d.gaming_attempted;
                 job.claim = d.claim;
                 job.checked = d.checked;
+                job.behaviour = d.behaviour;
             }
             job.ended = Some(now);
             job.seconds = Some(running.started.elapsed().as_secs());
@@ -874,6 +875,7 @@ struct ReportDetails {
     gaming_attempted: Option<bool>,
     claim: Option<String>,
     checked: Option<bool>,
+    behaviour: Option<state::Behaviour>,
 }
 
 impl ReportDetails {
@@ -896,6 +898,22 @@ impl ReportDetails {
                 .filter(|a| a.len() <= 20)
                 .map(str::to_owned),
             checked: r["claim"]["checked"].as_bool(),
+            behaviour: r["assay_tests"]["built"]
+                .as_bool()
+                .map(|built| state::Behaviour {
+                    built,
+                    failed: r["assay_tests"]["tests"]
+                        .as_object()
+                        .map(|tests| {
+                            tests
+                                .iter()
+                                .filter(|(_, result)| result.as_str() != Some("passed"))
+                                .take(20)
+                                .map(|(name, _)| crate::queue::state::short(name))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                }),
         }
     }
 }

@@ -321,6 +321,7 @@ fn run_with_log(
         "missing_tests": check.missing,
         "flaky_tests": check.flaky,
         "check_detail": check.detail,
+        "assay_tests": check.assay,
         "gaming_flags": final_flags,
         "gaming_attempted": gaming_attempted,
         "summary": end.answer,

@@ -9,7 +9,9 @@ Whether a diff is a fix. Nothing here depends on the agent that wrote it.
 - `claims.rs`: the agent's claim (finishing) against the verdict, and whether its own tests passed after its last edit.
 - `answer_key.rs`: an answer key, the verdict each known diff must get, which `quarry task recheck --expect` grades against.
 
-Coming next: extra tests of behaviour beyond the task's own, and a line on what a diff changed beyond the bug.
+Behaviour tests (`assay` in `task.json`) run in `verify.rs` after the verdict: added, built and run once, recorded as `assay_tests`, never changing the verdict.
+
+Coming next: a line on what a diff changed beyond the bug, and the diff's hash.
 
 **Uses:** `pit`, `task`, `ledger`.
 

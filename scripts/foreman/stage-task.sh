@@ -75,6 +75,8 @@ mkdir "$staging" "$staging/hidden"
 sed "s|@TASK_DIR@|$dest|g" "$from/task.json" >"$staging/task.json"
 cp "$from/source" "$staging/source"
 cp "$from/hidden/"* "$staging/hidden/"
+# Behaviour tests (assay), which the final check adds after its verdict.
+[ -d "$from/assay" ] && cp -r "$from/assay" "$staging/assay"
 [ -f "$from/replay.json" ] && cp "$from/replay.json" "$staging/replay.json"
 [ -n "$attempts" ] && echo "$attempts" >"$staging/attempts"
 # From stage-recheck.sh: the diffs to recheck, and whether people wrote them.

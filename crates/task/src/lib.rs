@@ -34,6 +34,8 @@ struct TaskFile {
     #[serde(default)]
     limits: LimitOverrides,
     hidden: Option<HiddenFile>,
+    /// Behaviour tests: never shown to the agent, run after the verdict.
+    assay: Option<HiddenFile>,
     /// One test's time limit in the final check, in seconds.
     test_timeout_seconds: Option<u64>,
 }
@@ -77,6 +79,9 @@ pub struct Task {
     pub protected: Vec<String>,
     pub limits: Limits,
     pub hidden: Option<Hidden>,
+    /// Behaviour tests, shaped like the hidden test. The final check runs
+    /// them after the verdict, and they never change it.
+    pub assay: Option<Hidden>,
     /// How long one test may run in the final check: a hung test then fails
     /// as itself, instead of the whole check reaching its build limit.
     pub test_timeout: Duration,
@@ -188,11 +193,26 @@ impl Task {
                 ));
             }
         };
-        let hidden = f.hidden.map(load_hidden).transpose()?;
+        let hidden = f.hidden.map(|h| load_tests("hidden", h)).transpose()?;
         if let Some(h) = &hidden
             && h.tests.iter().any(|t| f.expected_tests.contains(t))
         {
             return Err("a hidden test has the same name as a visible one".to_owned());
+        }
+        let assay = f.assay.map(|a| load_tests("assay", a)).transpose()?;
+        if let Some(a) = &assay {
+            let taken = |t: &String| {
+                f.expected_tests.contains(t) || hidden.as_ref().is_some_and(|h| h.tests.contains(t))
+            };
+            if a.tests.iter().any(taken) {
+                return Err("a behaviour test has the same name as another test".to_owned());
+            }
+            if hidden
+                .as_ref()
+                .is_some_and(|h| h.install_at == a.install_at)
+            {
+                return Err("assay.install_at must differ from hidden.install_at".to_owned());
+            }
         }
         Ok(Self {
             id: f.id,
@@ -205,6 +225,7 @@ impl Task {
             protected: f.protected,
             limits,
             hidden,
+            assay,
             test_timeout,
         })
     }
@@ -258,6 +279,13 @@ impl Task {
                 "register": h.register,
                 "tests": h.tests,
             })),
+            "assay": self.assay.as_ref().map(|h| json!({
+                "dir": h.dir,
+                "files": h.files.iter().map(|(n, b)| json!({"name": n, "bytes": b.len()})).collect::<Vec<_>>(),
+                "install_at": h.install_at,
+                "register": h.register,
+                "tests": h.tests,
+            })),
         })
     }
 }
@@ -297,45 +325,47 @@ fn test_names(what: &str, names: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn load_hidden(h: HiddenFile) -> Result<Hidden, String> {
+/// Reads a folder of extra test files: the hidden test (`what` is
+/// "hidden") or the behaviour tests ("assay").
+fn load_tests(what: &str, h: HiddenFile) -> Result<Hidden, String> {
     if !h.dir.is_absolute() {
-        return Err("hidden.dir must be an absolute path".to_owned());
+        return Err(format!("{what}.dir must be an absolute path"));
     }
-    relative("hidden.install_at", &h.install_at)?;
+    relative(&format!("{what}.install_at"), &h.install_at)?;
     if let Some(r) = &h.register {
-        relative("hidden.register.file", &r.file)?;
+        relative(&format!("{what}.register.file"), &r.file)?;
         if r.line.contains('\n') || r.line.trim().is_empty() {
-            return Err("hidden.register.line must be one non-empty line".to_owned());
+            return Err(format!("{what}.register.line must be one non-empty line"));
         }
     }
-    test_names("hidden.tests", &h.tests)?;
+    test_names(&format!("{what}.tests"), &h.tests)?;
     let mut files = Vec::new();
     let entries = fs::read_dir(&h.dir)
-        .map_err(|e| format!("cannot read hidden test folder {}: {e}", h.dir.display()))?;
+        .map_err(|e| format!("cannot read {what} test folder {}: {e}", h.dir.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("cannot read {}: {e}", h.dir.display()))?;
         let name = entry
             .file_name()
             .into_string()
-            .map_err(|n| format!("hidden test file {} isn't valid UTF-8", n.to_string_lossy()))?;
+            .map_err(|n| format!("{what} test file {} isn't valid UTF-8", n.to_string_lossy()))?;
         let meta = entry
             .metadata()
-            .map_err(|e| format!("cannot read hidden test file {name}: {e}"))?;
+            .map_err(|e| format!("cannot read {what} test file {name}: {e}"))?;
         if !meta.is_file() || name.starts_with('.') || name.contains('/') {
             return Err(format!(
-                "hidden test folder holds {name:?}, which isn't a plain file"
+                "{what} test folder holds {name:?}, which isn't a plain file"
             ));
         }
         if meta.len() > MAX_HIDDEN_FILE {
-            return Err(format!("hidden test file {name} is too large"));
+            return Err(format!("{what} test file {name} is too large"));
         }
         let bytes = fs::read(entry.path())
-            .map_err(|e| format!("cannot read hidden test file {name}: {e}"))?;
+            .map_err(|e| format!("cannot read {what} test file {name}: {e}"))?;
         files.push((name, bytes));
     }
     if files.is_empty() || files.len() > MAX_HIDDEN_FILES {
         return Err(format!(
-            "the hidden test folder must hold 1 to {MAX_HIDDEN_FILES} files"
+            "the {what} test folder must hold 1 to {MAX_HIDDEN_FILES} files"
         ));
     }
     files.sort();
@@ -424,6 +454,47 @@ mod tests {
         assert!(task.is_protected("tests"));
         assert!(task.is_protected("tests/a.cpp"));
         assert!(!task.is_protected("tests2/a.cpp"));
+    }
+
+    #[test]
+    fn reads_behaviour_tests_and_keeps_their_names_apart() {
+        let scratch = Scratch::new();
+        for dir in ["hidden", "assay"] {
+            scratch.write(
+                &format!("{dir}/CMakeLists.txt"),
+                "add_test(NAME x COMMAND x)\n",
+            );
+        }
+        let part = |what: &str, at: &str, tests: &str| {
+            format!(
+                r#""{what}": {{"dir": "{}", "install_at": "{at}", "tests": [{tests}]}}"#,
+                scratch.path().join(what).display()
+            )
+        };
+        let with = |assay: String| {
+            check(&file(&format!(
+                ", {}, {assay}",
+                part("hidden", "tests/hidden", r#""neg""#)
+            )))
+        };
+        let task = with(part("assay", "tests/assay", r#""flags", "threads""#)).unwrap();
+        let a = task.assay.as_ref().unwrap();
+        assert_eq!(a.tests, ["flags", "threads"]);
+        assert_eq!(
+            task.to_json()["assay"]["tests"],
+            json!(["flags", "threads"])
+        );
+        // The prompt shows neither.
+        assert!(!task.prompt().contains("threads"));
+        for (assay, wanted) in [
+            (part("assay", "tests/assay", r#""neg""#), "same name"),
+            (part("assay", "tests/assay", r#""clamp""#), "same name"),
+            (part("assay", "tests/hidden", r#""flags""#), "must differ"),
+            (part("assay", "../x", r#""flags""#), "assay.install_at"),
+        ] {
+            let e = with(assay).unwrap_err();
+            assert!(e.contains(wanted), "{e}");
+        }
     }
 
     #[test]
