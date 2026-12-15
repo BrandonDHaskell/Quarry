@@ -20,7 +20,8 @@ queue options:
     --export DIR      also copy each run's files to DIR/TASK/RUN
     --status DIR      status.json and status.txt (default: the state folder)
     --prepare FILE    run as FILE TASK_DIR SLOT before each task
-    --max-minutes N   each agent's time limit (default 120)
+    --max-minutes N   time limit for a task that doesn't set its own
+                      (default 120)
     --url URL         model server (default: $QUARRY_BASE_URL or
                       http://127.0.0.1:8000/v1)
   The queue's state and lock are in $XDG_STATE_HOME/quarry/queue. It exits

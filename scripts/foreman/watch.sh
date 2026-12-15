@@ -64,10 +64,17 @@ agent() {
 }
 
 server() {
-  local text now
+  local text now code=0
   echo "MODEL SERVER  $(date +%T)"
-  if ! text=$(curl --silent --fail --max-time 2 "$METRICS" | plain); then
-    echo "not answering"
+  text=$(curl --silent --fail --max-time 2 "$METRICS" | plain) || code=$?
+  if [ "$code" != 0 ]; then
+    # 7: nothing listens on the port, so the server is off.
+    if [ "$code" = 7 ]; then
+      echo "off; start it with scripts/serve-qwen.sh start"
+      echo "(replayed tasks don't need it)"
+    else
+      echo "on, but not answering; loading takes a few minutes"
+    fi
     last_time=""
     return
   fi

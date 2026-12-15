@@ -247,10 +247,14 @@ impl Slot {
 /// How long a run waits for its own slot's lock.
 const OWN_SLOT_WAIT: Duration = Duration::from_secs(30);
 
-/// Locks a slot's file, waiting up to a second. A process another thread
+/// Locks a slot's or the queue's file, waiting up to a second. A process another thread
 /// is starting can briefly hold a copy of the file, and with it the lock,
-/// until it executes its program.
-fn try_lock_briefly(lock: &File) -> io::Result<bool> {
+/// until it executes its program. Returns whether it got the lock.
+///
+/// # Errors
+///
+/// Fails if the file can't be locked at all.
+pub fn try_lock_briefly(lock: &File) -> io::Result<bool> {
     try_lock_for(lock, Duration::from_secs(1))
 }
 
