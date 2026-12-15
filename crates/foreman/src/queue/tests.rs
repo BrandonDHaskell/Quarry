@@ -248,6 +248,11 @@ fn each_slots_steps_can_be_followed_and_old_ones_are_removed() {
     let last = fs::read_to_string(page(0)).unwrap();
     assert!(last.contains("b-task  ended after"), "{last}");
     assert!(!page(3).exists());
+
+    // A queue with nothing left to run leaves the last steps on show.
+    fs::remove_file(s.options.control.join("stop-all")).unwrap();
+    assert_eq!(s.run(&mut host()).0.unwrap(), Ended::Empty);
+    assert_eq!(fs::read_to_string(page(0)).unwrap(), last);
 }
 
 #[test]

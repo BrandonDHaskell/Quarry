@@ -143,6 +143,8 @@ pub struct Queue<'a> {
     halt: Option<Halt>,
     errors_in_a_row: u32,
     started_at: SystemTime,
+    /// Whether an earlier queue's steps have been removed.
+    steps_cleared: bool,
     /// The lowest `MemAvailable` read while any agent was running.
     lowest_mem: Option<u64>,
     /// The model server while agents ran: its preemption count when first
@@ -175,15 +177,6 @@ impl<'a> Queue<'a> {
             fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         }
         let lock = lock_file(&o.state_dir.join("queue.lock"))?;
-        // An earlier queue's steps would look like this one's.
-        for slot in 0..slots::MAX_SLOTS {
-            let old = steps::file(&o.status_dir, slot);
-            if let Err(e) = fs::remove_file(&old)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(format!("cannot remove {}: {e}", old.display()));
-            }
-        }
         let mut jobs = state::load(&o.state_dir.join("state.json"))?;
         for job in &mut jobs {
             if job.status == Status::Running {
@@ -203,6 +196,7 @@ impl<'a> Queue<'a> {
             halt: None,
             errors_in_a_row: 0,
             started_at: SystemTime::now(),
+            steps_cleared: false,
             lowest_mem: None,
             server: ServerSeen::default(),
             _lock: lock,
@@ -751,6 +745,7 @@ impl<'a> Queue<'a> {
             "{}-s{number}",
             ledger::events::unique_run_id(SystemTime::now(), std::process::id())
         );
+        self.clear_old_steps()?;
         let progress = self.o.out.join(format!("{run}.progress.txt"));
         let progress = File::create(&progress)
             .map_err(|e| format!("cannot create {}: {e}", progress.display()))?;
@@ -805,6 +800,25 @@ impl<'a> Queue<'a> {
                 peak_kv: None,
             },
         );
+        Ok(())
+    }
+
+    /// Removes an earlier queue's steps, which would look like this one's.
+    /// Done as the first run starts, so a queue with nothing to run leaves
+    /// the last results on show.
+    fn clear_old_steps(&mut self) -> Result<(), String> {
+        if self.steps_cleared {
+            return Ok(());
+        }
+        for slot in 0..slots::MAX_SLOTS {
+            let old = steps::file(&self.o.status_dir, slot);
+            if let Err(e) = fs::remove_file(&old)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!("cannot remove {}: {e}", old.display()));
+            }
+        }
+        self.steps_cleared = true;
         Ok(())
     }
 

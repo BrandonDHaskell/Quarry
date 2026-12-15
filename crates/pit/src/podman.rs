@@ -4,7 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::capture;
 
@@ -25,6 +25,14 @@ const PODMAN_ENV: &[&str] = &[
 /// Time limit for a Podman management call (not a command in a container).
 const CALL_TIME: Duration = Duration::from_secs(120);
 const CALL_OUTPUT: usize = 1024 * 1024;
+
+/// Podman's error when a container it killed hasn't exited after a few
+/// seconds. The container is still going away: on a busy disk, the kernel
+/// can take longer to finish its last writes.
+const SLOW_TO_DIE: &str = "did not die within timeout";
+/// How long a killed container gets to exit, over all tries.
+const STOP_TIME: Duration = Duration::from_secs(60);
+const STOP_PAUSE: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone)]
 pub struct Podman {
@@ -102,6 +110,45 @@ impl Podman {
             _ => Err(format!("podman {what} failed: {}", text.trim())),
         }
     }
+
+    /// Stops a container at once, and returns only when Podman says it has
+    /// stopped. One that has stopped already is fine.
+    ///
+    /// # Errors
+    ///
+    /// Returns Podman's message if it fails, or if the container is still
+    /// there after a minute.
+    pub fn stop_now(&self, name: &str) -> Result<(), String> {
+        self.call_until_dead(&["stop", "--time=0", name], STOP_TIME)
+    }
+
+    /// Stops and removes containers, waiting for them as [`Self::stop_now`]
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::stop_now`].
+    pub fn remove_now(&self, containers: &[&str]) -> Result<(), String> {
+        let mut args = vec!["rm", "--force", "--time=0", "--"];
+        args.extend(containers);
+        self.call_until_dead(&args, STOP_TIME)
+    }
+
+    /// Repeats a call that kills a container while the only problem is that
+    /// the container hasn't exited yet. Any other error is final.
+    fn call_until_dead(&self, args: &[&str], limit: Duration) -> Result<(), String> {
+        let started = Instant::now();
+        loop {
+            match self.call(args) {
+                Ok(_) => return Ok(()),
+                Err(e) if !e.contains(SLOW_TO_DIE) => return Err(e),
+                Err(e) if started.elapsed() >= limit => {
+                    return Err(format!("{e} (tried for {}s)", started.elapsed().as_secs()));
+                }
+                Err(_) => std::thread::sleep(STOP_PAUSE),
+            }
+        }
+    }
 }
 
 /// The first few words of a call, for error messages.
@@ -155,5 +202,59 @@ mod tests {
         let command = podman.command(["ps"]);
         let envs: Vec<_> = command.get_envs().collect();
         assert_eq!(envs, [(OsStr::new("HOME"), Some(OsStr::new("/home/x")))]);
+    }
+
+    /// A stand-in for Podman: a shell script that notes each call's
+    /// arguments in `calls`, then runs `body`.
+    fn stand_in(scratch: &testkit::Scratch, body: &str) -> Podman {
+        let script = scratch.path().join("script");
+        std::fs::write(&script, format!("echo \"$*\" >>calls\n{body}\n")).unwrap();
+        Podman {
+            program: PathBuf::from("/bin/sh"),
+            env: vec![(OsString::from("PATH"), OsString::from("/usr/bin:/bin"))],
+            dir: Some(scratch.path().to_owned()),
+        }
+    }
+
+    fn until_dead(podman: &Podman, limit: Duration) -> Result<(), String> {
+        podman.call_until_dead(&["script", "stop", "name"], limit)
+    }
+
+    fn calls(scratch: &testkit::Scratch) -> usize {
+        std::fs::read_to_string(scratch.path().join("calls"))
+            .unwrap()
+            .lines()
+            .count()
+    }
+
+    const DYING: &str = "echo 'Error: given PID did not die within timeout' >&2; exit 125";
+
+    #[test]
+    fn waits_for_a_container_that_is_slow_to_die() {
+        let scratch = testkit::Scratch::new();
+        let podman = stand_in(
+            &scratch,
+            &format!("[ \"$(wc -l <calls)\" -gt 2 ] || {{ {DYING}; }}"),
+        );
+        until_dead(&podman, Duration::from_secs(30)).unwrap();
+        assert_eq!(calls(&scratch), 3);
+    }
+
+    #[test]
+    fn gives_up_on_a_container_that_never_dies() {
+        let scratch = testkit::Scratch::new();
+        let podman = stand_in(&scratch, DYING);
+        let e = until_dead(&podman, Duration::from_millis(700)).unwrap_err();
+        assert!(e.contains("did not die") && e.contains("tried for"), "{e}");
+        assert!(calls(&scratch) >= 2);
+    }
+
+    #[test]
+    fn any_other_error_stops_the_tries_at_once() {
+        let scratch = testkit::Scratch::new();
+        let podman = stand_in(&scratch, "echo 'Error: no such container' >&2; exit 1");
+        let e = until_dead(&podman, Duration::from_secs(30)).unwrap_err();
+        assert!(e.contains("no such container"), "{e}");
+        assert_eq!(calls(&scratch), 1);
     }
 }

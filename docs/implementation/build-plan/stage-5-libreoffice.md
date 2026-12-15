@@ -42,15 +42,15 @@ Work in this order.
 - [x] Record the time, peak memory and disk space of a full build, and of rebuilding after a one-file change.
 
 **2. Prepare the source**
-- [ ] Make a read-only copy of the source and finished build, with no Git history.
-- [ ] Copy it and the image to `quarry` through the intake folder, and make each slot's copy.
-- [ ] Confirm that nothing rebuilds when nothing has changed, including in a slot's copy.
+- [x] Make a read-only copy of the source and finished build, with no Git history.
+- [x] Copy it and the image to `quarry` through the intake folder, and make each slot's copy.
+- [x] Confirm that nothing rebuilds when nothing has changed, including in a slot's copy.
 
 **3. Teach the harness**
 - [x] Support gbuild: build one module, and report compiler errors.
 - [x] Support CppUnit: run one test program or one test, and list what passed and failed. Finding no tests counts as a failure.
 - [x] Set up the environment LibreOffice's tests expect, including running without a display.
-- [ ] Confirm `search` leaves out build output and finishes within its time limit.
+- [x] Confirm `search` leaves out build output and finishes within its time limit.
 - [ ] Protect the module's tests and the files that list them. The final check restores all original tests.
 - [x] For the final check, start from a fresh copy of the finished build and rebuild what changed, as the design says. A full build takes too long.
 - [x] Show each agent's steps while it works. Its progress file reaches the export folder only when the run ends, which is too late for runs of hours. Export it during the run, with control codes removed since it holds text Qwen wrote, and add a pane for each agent to `scripts/foreman/watch.sh`.
@@ -209,6 +209,11 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - Every build needs the downloaded archives to exist, so they are kept in the source, in `external/tarballs`.
   - Some rules depend on `/` by mistake, and `/` is new in every container, so 1,391 steps ran again each time. `GMAKE_OPTIONS` now tells `make` to ignore it, in `build.sh` and in Quarry's sandbox.
 - **Live view of each agent, December 15, 2026:** every two seconds the queue writes each slot's latest 60 steps, at most, to `steps-SLOT.txt` beside its status files, with control characters removed. `watch.sh` shows them in a second window, a pane for each slot. A step is one line for each tool call, printed when the call ends, so the page also says how long ago the last one was. `quarry-task@` runs one task without the queue, so its steps stay in the journal, in the log pane.
+- **First run as `quarry`, December 15, 2026,** release `stage5-part5-1`:
+  - The checklist passed, with both images. A full `make` built nothing in any of the four slots' copies.
+  - LibreOffice's own fix for the first bug, replayed, got `verified_success` in 1 min 10 s.
+  - In that run, a text search of the whole source took 0.3 s and returned no build output.
+  - The wrong fix, running beside it, ended in `harness_error` before its final check. Podman killed the agent's container but reported that it "did not die within timeout", and Quarry gave up; it was gone within about 8 s. The other agent was making its diff on the same disk, which probably slowed it, but the logs can't show that. Quarry now repeats the stop for up to a minute, and still makes no diff until Podman says the container has stopped.
 - **Quarry's diff, December 15, 2026:** 18 s on the finished build, with 8 CPUs. It's made once, at the end of a run, so it stays as it is. It showed an edited, added, deleted and re-permissioned file, and nothing else.
 - **What the diff check found:** every build writes `external/tarballs/fetch.log`, so a task lists that folder as build output too. The diff also left out every folder named `build`, which suits CMake, but LibreOffice has nine source files in such folders. For gbuild it now leaves out only what the task lists.
 - **`quarry task admit`, December 15, 2026:**
@@ -235,4 +240,3 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - `stage-prepared.sh` packs the source and its finished build into one 5.6 GB archive. The snapshot is named after the archive's SHA-256, not the commit, so a plain checkout of the same commit can't be mistaken for it.
   - Checked under the maintainer's account, with a stand-in for `btrfs`: all 311,724 files and folders kept their exact times, and a full `make` on the unpacked copy built nothing and left an empty diff. Packing took 8 s and unpacking 10 s.
   - The checklist now repeats that `make` in each slot's copy as `quarry`, and runs every container check on both images. Here, all of them passed on LibreOffice's image except the full-disk check, which needs `quarry`'s disk quotas.
-- **Still to measure:** the "does nothing" rebuild check in a slot's copy, as `quarry`.
