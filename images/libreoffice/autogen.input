@@ -12,7 +12,6 @@
 --without-webdav
 --without-gssapi
 --disable-rust-uno
---with-locales=en
 --with-lang=en-US
 --enable-python=no
 --disable-odk

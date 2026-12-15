@@ -150,6 +150,10 @@ pub fn environment(limits: &Limits) -> Vec<(&'static str, String)> {
         ("MAKEFLAGS", format!("-j{}", limits.cpus)),
         // LibreOffice's Makefile passes its own number, unless this is set.
         ("PARALLELISM", limits.cpus.to_string()),
+        // LibreOffice's own default, plus "-o /". Some of its rules depend on
+        // "/" by mistake, which is new in every container, so without this
+        // over a thousand steps would run again in each one.
+        ("GMAKE_OPTIONS", "-rs -o /".to_owned()),
     ]
 }
 
