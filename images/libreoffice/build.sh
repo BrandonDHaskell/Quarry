@@ -61,7 +61,8 @@ case $step in
   fetch) contained pasta rw make download ;;
   make)
     [ $# -ge 1 ] || usage
-    contained none ro make "$@"
+    # Everything is fetched already, and this step has no network.
+    contained none ro make DO_FETCH_TARBALLS= "$@"
     ;;
   *) usage ;;
 esac
