@@ -15,7 +15,7 @@ This is the order for building Quarry. The goal of the early stages is a working
 | [4. Parallel agents](stage-4-parallel-agents.md) | Run two, then four, agents that can't affect each other | Done |
 | [Interlude: named parts](components-refactor.md) | Divide Quarry into named parts, one crate each ([components](../../components.md)) | Done |
 | [Interlude: assay](assay.md) | Know more about a diff than "its tests pass": claims, an answer key, behaviour tests, scope | Done |
-| [5. LibreOffice](stage-5-libreoffice.md) | Work on a very large C++ project | Not started |
+| [5. LibreOffice](stage-5-libreoffice.md) | Work on a very large C++ project | In progress |
 | [6. Benchmark](stage-6-benchmark.md) | Measure which harness choices help | Not started |
 
 **Already working:** Qwen4 runs locally. `quarry chat` talks to it, and `quarry agent` lets it answer questions about one folder by reading and searching it (10 of 10 correct on `polyfetch`). `quarry task` runs Qwen as a coding agent in the sandbox, started as a locked-down service; on its first attempt it fixed a real bug in `polyfetch`'s C++ client, confirmed by a hidden test. Up to four agents run at once, each in its own slot, finishing the same work about 1.8 times as fast as two.

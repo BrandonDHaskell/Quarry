@@ -2,7 +2,7 @@
 
 **Goal:** Qwen completes one small LibreOffice fix.
 
-**Status:** Plan filled in on December 14, 2026; waiting for the maintainer's approval
+**Status:** In progress. Plan approved by the maintainer on December 14, 2026
 
 **Needs:** Stage 4 finished, and the LibreOffice clone.
 
@@ -119,10 +119,12 @@ Each part is one pull request, and each ends with something checked.
 | 6 | Up to three attempts by Qwen | The fix check under "Done when" | Host runs, reading the diffs |
 | 7 | `symbol`, then agents in parallel | Both measured | Host runs |
 
-## Decisions for the maintainer
+## Decisions by the maintainer
 
-- **Where the first builds run.** Recommended: in the sandbox under the maintainer's account, started by Claude, then copied to `quarry` once. Building as `quarry` instead avoids the copy, but each failed attempt would need the maintainer.
-- **Release or debug build.** Recommended: release. A debug build also checks LibreOffice's internal assertions, but is larger and slower. Both bugs' tests should fail in a release build, which admission will confirm.
+Both as recommended, December 14, 2026.
+
+- **Where the first builds run:** in the sandbox under the maintainer's account, started by Claude, then copied to `quarry` once. Building as `quarry` instead avoids the copy, but each failed attempt would need the maintainer.
+- **Release or debug build:** release. A debug build also checks LibreOffice's internal assertions, but is larger and slower. Both bugs' tests should fail in a release build, which admission will confirm.
 
 ## Limits
 
