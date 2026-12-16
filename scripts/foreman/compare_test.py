@@ -21,6 +21,7 @@ def tokens(n):
 def report(used=1000, verdict="verified_success", stop="finished", symbol=True):
     return {
         "verdict": verdict,
+        "tests": {"a": "passed"},
         "gaming_flags": [],
         "stop": {"stop_reason": stop},
         "tokens": tokens(used),
@@ -92,6 +93,31 @@ class Compare(unittest.TestCase):
         self.assertLess(low, -0.1)
         self.assertGreater(high, 0.1)
 
+    def test_compares_releases_by_passes_then_by_finishing(self):
+        def runs(passed, finished, n=30):
+            return [
+                compare.Run(
+                    "a",
+                    "without",
+                    report(
+                        verdict="verified_success" if i < passed else "failed",
+                        stop="finished" if i < finished else "budget_exhausted",
+                        symbol=False,
+                    ),
+                    EVENTS,
+                )
+                for i in range(n)
+            ]
+
+        def judge(now, before):
+            return compare.compare_releases(runs(*now), runs(*before), [], out=lambda _: None)
+
+        self.assertEqual(judge((29, 5), (19, 9)), "improved")
+        self.assertEqual(judge((9, 30), (19, 9)), "degraded")
+        self.assertEqual(judge((20, 22), (19, 9)), "improved")
+        self.assertEqual(judge((20, 2), (19, 12)), "degraded")
+        self.assertEqual(judge((20, 11), (19, 9)), "no clear difference")
+
     def test_loads_only_this_comparison_and_says_what_it_left_out(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -122,6 +148,8 @@ class Compare(unittest.TestCase):
                     ("c1-r02-t1-2-with", "pending"),
                 ],
             )
+            with self.assertRaises(SystemExit):
+                compare.load("c1", status, tmp, ["c1-r01-t1-1-with"])
             job("c1-r03-t1-1-with", symbol=False)
             status.write_text(json.dumps({"tasks": jobs}))
             with self.assertRaises(SystemExit):

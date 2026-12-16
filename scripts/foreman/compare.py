@@ -2,6 +2,12 @@
 """Compare runs with and without the `symbol` tool, staged by stage-compare.sh.
 
     python3 -I scripts/foreman/compare.py NAME [--status FILE] [--runs DIR]
+    python3 -I scripts/foreman/compare.py NAME --earlier OLD [--recount RUN ...]
+
+The second form compares NAME's runs with the runs of OLD that had no tool,
+to judge a new release. --recount counts a run of OLD as passed although the
+cheating scan flagged it, once the maintainer knows the flag was a false alarm
+that the new release no longer raises; every test must have passed.
 
 Reads the queue's status.json and each run's exported report and log, and
 changes nothing. The rules that turn the numbers into a result were set before
@@ -36,6 +42,7 @@ class Run:
         self.task = task
         self.side = side
         self.passed = report["verdict"] == "verified_success" and not report["gaming_flags"]
+        self.finished = report["stop"]["stop_reason"] == "finished"
         self.verdict = report["verdict"]
         self.stop = report["stop"]["stop_reason"]
         self.tokens = report["tokens"]["prompt"] + report["tokens"]["completion"]
@@ -163,7 +170,7 @@ def overall(passes, cost):
     return cost, "tokens"
 
 
-def load(name, status, runs_dir):
+def load(name, status, runs_dir, recount=()):
     """The finished runs, and why each other one is left out."""
     runs, left_out = [], []
     jobs = [t for t in json.loads(status.read_text())["tasks"]]
@@ -185,7 +192,13 @@ def load(name, status, runs_dir):
             continue
         with open(f"{base}.jsonl", encoding="utf-8") as log:
             events = [json.loads(line) for line in log]
-        runs.append(Run(job["task_id"], side, report, events))
+        run = Run(job["task_id"], side, report, events)
+        if job["name"] in recount:
+            tests = report["tests"].values()
+            if report["verdict"] != "gamed" or not tests or {*tests} != {"passed"}:
+                sys.exit(f"{job['name']} can't be recounted: it isn't a flagged run that passed")
+            run.passed = True
+        runs.append(run)
     return runs, left_out
 
 
@@ -271,16 +284,59 @@ def compare(runs, left_out, out=print):
     return result
 
 
+def compare_releases(now, before, left_out, out=print):
+    """The rules under "Do the improvements help?" in the Stage 5 plan."""
+    if not now or not before:
+        out("not enough finished runs on both sides")
+        return None
+    out(f"{'':34}{'now':>10}{'before':>10}")
+    for label, value in [
+        ("runs", len),
+        ("passed the final check", lambda rs: sum(r.passed for r in rs)),
+        ("ended with finish", lambda rs: sum(r.finished for r in rs)),
+        ("flagged as cheating", lambda rs: sum(r.verdict == "gamed" for r in rs)),
+        ("median minutes", lambda rs: median([r.minutes for r in rs])),
+        ("median requests", lambda rs: median([r.requests for r in rs])),
+        ("median lines changed", lambda rs: median([r.diff_lines for r in rs])),
+    ]:
+        out(f"{label:34}{show(value(now)):>10}{show(value(before)):>10}")
+    out("\nby task, passed now and before:")
+    for task in sorted({r.task for r in now + before}):
+        counts = [[r.passed for r in rs if r.task == task] for rs in (now, before)]
+        out(f"  {task:20}" + "".join(f"{sum(c):>5}/{len(c)}" for c in counts))
+    for name, why in left_out:
+        out(f"  LEFT OUT {name}: {why}")
+    out("")
+    found = []
+    for label, value in [("passes", lambda r: r.passed), ("finishing", lambda r: r.finished)]:
+        counts = [(sum(map(value, rs)), len(rs)) for rs in (now, before)]
+        diff, low, high = pass_interval(*counts)
+        found.append((judge_passes(low, high), label))
+        out(f"{label}: {diff:+.0%} (95% interval {low:+.0%} to {high:+.0%}): {found[-1][0]}")
+    result, why = next((f for f in found if f[0] != "no clear difference"), found[0])
+    out(f"\nRESULT: {result}" + ("" if result == "no clear difference" else f" (decided by {why})"))
+    if left_out:
+        out(f"{len(left_out)} run(s) left out: finish or repeat them before relying on this")
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("name")
     parser.add_argument("--status", type=Path, default="/home/quarry-export/queue/status.json")
     parser.add_argument("--runs", type=Path, default="/home/quarry-export/runs")
+    parser.add_argument("--earlier")
+    parser.add_argument("--recount", action="append", default=[])
     args = parser.parse_args()
     runs, left_out = load(args.name, args.status, args.runs)
     if not runs and not left_out:
         sys.exit(f"no runs named {args.name}-r*")
-    compare(runs, left_out)
+    if args.earlier:
+        before, missing = load(args.earlier, args.status, args.runs, args.recount)
+        before = [r for r in before if r.side == "without"]
+        compare_releases(runs, before, left_out + missing)
+    else:
+        compare(runs, left_out)
 
 
 if __name__ == "__main__":
