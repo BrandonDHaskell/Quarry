@@ -176,10 +176,11 @@ server_loop() {
 }
 
 # The model server logs every request, and the server pane makes one every 2
-# seconds, which would bury everything else: leave those lines out.
+# seconds, which would bury everything else: leave those lines out. They can hold
+# colour codes between any two words, which journalctl doesn't show.
 log() {
   local show
-  show=(sudo journalctl --quiet --no-pager --output short --grep '^(?!.*uri="/metrics")'
+  show=(sudo journalctl --quiet --no-pager --output short --grep '^(?!.*GET.*/metrics)'
     --unit 'quarry-queue@*' --unit 'quarry-task@*' --unit quarry-verify.service --unit 'quarry-vllm@*')
   while true; do
     # --follow with --grep shows no earlier lines, so print those first. With
