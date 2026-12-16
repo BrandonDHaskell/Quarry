@@ -23,5 +23,13 @@ RUN for slot in 0 1 2 3; do \
       echo "agent$slot:x:$id:" >> /etc/group; \
     done
 
+# clangd reads the code for the agent's `symbol` tool; nothing is compiled with
+# it. It has its own layer, so the compiler above, and the finished builds that
+# depend on it, stay exactly as they were.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends clangd-19 \
+ && rm -rf /var/lib/apt/lists/* \
+ && dpkg-query -W -f '${Package} ${Version}\n' > /usr/share/quarry/packages.txt
+
 LABEL org.opencontainers.image.title="quarry-libreoffice" \
       org.opencontainers.image.description="Toolchain for LibreOffice in the Quarry sandbox"
