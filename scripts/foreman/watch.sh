@@ -54,19 +54,38 @@ redraw() {
   done
 }
 
+# How long each agent has been going and when it last did something, from the
+# heading of its steps page: a run can take many minutes with no other sign.
+agents_going() {
+  local file head
+  for file in "$(dirname "$STATUS")"/steps-[0-3].txt; do
+    head=$(head -n 1 "$file" 2>/dev/null | plain) || continue
+    if [[ $head =~ ^SLOT\ ([0-3])\ .*\ running\ (.+)$ ]]; then
+      echo "  slot ${BASH_REMATCH[1]}: running ${BASH_REMATCH[2]}"
+    fi
+  done
+}
+
 # One line on whether the queue is working, from its service and the table of
 # runs in $1. The table alone can't say: it stays as it was when the queue ends.
 queue_state() {
-  local active going waiting why when
+  local active going waiting finished why when
   active=$(systemctl list-units --plain --no-legend --state=active,activating,deactivating 'quarry-queue@*') || true
   going=$(awk '$2 == "running"' <<<"$1" | wc -l)
   waiting=$(awk '$2 == "pending"' <<<"$1" | wc -l)
+  # Finished runs from the same batch: names that start like the ones left.
+  finished=$(awk '
+    { start = $1; sub(/[-.].*/, "", start) }
+    $2 == "running" || $2 == "pending" { left[start] = 1 }
+    $2 == "done" || $2 == "stopped" || $2 == "failed" { over[start]++ }
+    END { for (s in left) n += over[s]; print n + 0 }' <<<"$1")
   why=$(sed -n 's/^STOPPED STARTING TASKS: //p' <<<"$1")
   when=$(date -d "@$(stat -c %Y "$STATUS")" '+%a %H:%M')
   if [ -n "$active" ]; then
-    echo "RUNNING: $going going, $waiting waiting${why:+; starting no more: $why}"
+    echo "RUNNING: $finished of $((finished + going + waiting)) finished, $going going, $waiting waiting${why:+; starting no more: $why}"
+    agents_going
   elif [ "$going" != 0 ]; then
-    echo "CUT OFF at $when: the queue ended with $going going and $waiting waiting"
+    echo "NOT RUNNING since $when: $finished of $((finished + going + waiting)) finished; start the queue again to go on"
   elif [ -n "$why" ] || [ "$waiting" != 0 ]; then
     echo "STOPPED at $when, $waiting waiting: ${why:-the queue ended early}"
   else
