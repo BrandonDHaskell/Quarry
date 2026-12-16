@@ -52,6 +52,8 @@ struct TaskFile {
     scope: Option<Scope>,
     /// One test's time limit in the final check, in seconds.
     test_timeout_seconds: Option<u64>,
+    /// Gives the agent the `symbol` tool; `quarry task index` adds it.
+    symbol: Option<Symbol>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -124,6 +126,19 @@ pub struct Scope {
     pub flags: Vec<String>,
 }
 
+/// What the `symbol` tool needs: clangd's index of one module, made from the
+/// source as the agent first gets it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Symbol {
+    /// The archive that holds the index.
+    pub index: PathBuf,
+    /// The module's folder, which is all the index covers.
+    pub module: String,
+    /// One of its source files. clangd loads its index when it opens one.
+    pub seed: String,
+}
+
 /// A line appended to a file to make the build see the hidden test.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -159,6 +174,8 @@ pub struct Task {
     /// How long one test may run in the final check: a hung test then fails
     /// as itself, instead of the whole check reaching its build limit.
     pub test_timeout: Duration,
+    /// Gives the agent the `symbol` tool.
+    pub symbol: Option<Symbol>,
 }
 
 #[derive(Debug, Clone)]
@@ -331,6 +348,13 @@ impl Task {
                 );
             }
         }
+        if let Some(s) = &f.symbol {
+            relative("symbol.module", &s.module)?;
+            relative("symbol.seed", &s.seed)?;
+            if !s.index.is_absolute() {
+                return Err("symbol.index must be an absolute path".to_owned());
+            }
+        }
         let assay = f
             .assay
             .map(|a| load_tests("assay", a, gbuild))
@@ -366,6 +390,7 @@ impl Task {
             assay,
             scope: f.scope,
             test_timeout,
+            symbol: f.symbol,
         })
     }
 
@@ -394,6 +419,12 @@ impl Task {
                 programs.join(", "),
                 self.expected_tests.len()
             )),
+        }
+        if let Some(s) = &self.symbol {
+            text.push_str(&format!(
+                "\nThe `symbol` tool says where a function, class or variable is defined and used, for the code in `{}/`. It tells apart symbols that share a name, which `search` can't.\n",
+                s.module
+            ));
         }
         if !self.protected.is_empty() {
             text.push_str(&format!(
@@ -431,6 +462,7 @@ impl Task {
             "tool_cpu_seconds": self.limits.tool_cpu.as_secs_f64(),
             "test_timeout_seconds": self.test_timeout.as_secs(),
             "scope": self.scope,
+            "symbol": self.symbol,
             "hidden": self.hidden.as_ref().map(|h| json!({
                 "dir": h.dir,
                 "files": h.files.iter().map(|(n, b)| json!({"name": n, "bytes": b.len()})).collect::<Vec<_>>(),
@@ -771,8 +803,34 @@ mod tests {
     }
 
     #[test]
+    fn an_index_gives_the_agent_symbol_and_nothing_else_changes() {
+        let t = check(&file(
+            r#", "symbol": {"index": "/t/symbol.tar", "module": "svl", "seed": "svl/a.cxx"}"#,
+        ))
+        .unwrap();
+        assert_eq!(t.symbol.as_ref().unwrap().module, "svl");
+        let prompt = t.prompt();
+        let line = prompt.lines().find(|l| l.contains("`symbol`")).unwrap();
+        assert!(line.contains("`svl/`"), "{line}");
+        let without = check(&file("")).unwrap();
+        assert_eq!(prompt.replace(&format!("\n{line}\n"), ""), without.prompt());
+    }
+
+    #[test]
     fn refuses_unsafe_or_malformed_tasks() {
         for (extra, wanted) in [
+            (
+                r#", "symbol": {"index": "symbol.tar", "module": "m", "seed": "m/a"}"#,
+                "absolute",
+            ),
+            (
+                r#", "symbol": {"index": "/s.tar", "module": "../m", "seed": "m/a"}"#,
+                "symbol.module",
+            ),
+            (
+                r#", "symbol": {"index": "/s.tar", "module": "m", "seed": "/m/a"}"#,
+                "symbol.seed",
+            ),
             (r#", "x": 1"#, "unknown field"),
             (r#", "limits": {"max_steps": 1}"#, "unknown field"),
             (r#", "test_timeout_seconds": 0"#, "test_timeout_seconds"),

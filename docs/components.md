@@ -15,6 +15,20 @@ Quarry is divided into named parts. Each has one job, lives in its own crate und
 
 [`quarry`](../crates/quarry/README.md) is the binary; it only reads the command line. [`testkit`](../crates/testkit/README.md) holds helpers for tests. `survey`, the Stage 6 benchmark, joins when that stage starts.
 
+## The agent's tools
+
+Each tool has one of three purposes, which decides where a new one belongs:
+
+| Purpose | Tools now | Part |
+|---|---|---|
+| **Find:** help the agent understand the code | `view_file`, `search`, `symbol` (clangd) | `mason` |
+| **Do:** let it change and try things | `edit_file`, `shell`, `build`, `run_tests` | `mason` |
+| **Judge:** decide whether the work is good | the final check, the cheating scan, the scope check | `assay` |
+
+A tool that finds or does can be wrong, or be left out, without changing a verdict. A check the agent may run while it works, such as a linter, needs its own copy in `assay` to count towards one.
+
+A new tool should first be measured, then be optional for each task, then be compared with and without (`scripts/foreman/stage-compare.sh`). `symbol` is the first to go through this. It uses the language server protocol, which servers for other languages speak too.
+
 ## Who may use whom
 
 Each part uses only parts in the layers below it:
@@ -55,7 +69,7 @@ What `quarry task run` does, and which part does each step:
 
 The queue (`quarry queue run`) repeats this for each task, up to four at once, each in its own slot and its own process. Rechecks (`quarry task recheck`) run steps 1 and 5 only.
 
-Before any of this, `quarry task admit` makes a task from one of the project's past fixes. It runs the project's own code in `pit`'s container, and `assay` judges whether the task is fair.
+Before any of this, `quarry task admit` makes a task from one of the project's past fixes. It runs the project's own code in `pit`'s container, and `assay` judges whether the task is fair. `quarry task index` may then give it the `symbol` tool: **mason**'s clangd client reads one module in **pit**'s container, and the index goes in the task's folder.
 
 ## Scripts
 

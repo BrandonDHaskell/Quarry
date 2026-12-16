@@ -331,6 +331,7 @@ fn run_with_log(
         "agent_seconds": agent_seconds,
         "check_seconds": check_seconds,
         "seed": s.seed,
+        "symbol_tool": s.task.symbol.is_some(),
         "slot_number": slot.number,
         "release": release(),
         "tool_cpu_seconds": cpu,

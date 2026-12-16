@@ -414,6 +414,17 @@ fn a_replay_runs_without_the_model_server() {
     let (result, _) = s.run(&mut h);
     assert_eq!(result.unwrap(), Ended::Empty);
     assert!(s.out("started").contains("--replay"));
+    assert!(!s.out("started").contains("--without-symbol"));
+}
+
+#[test]
+fn a_task_staged_without_symbol_runs_without_it() {
+    let s = setup(1);
+    s.task("a-task", "pass");
+    fs::write(s.options.intake.join("a-task/without-symbol"), "").unwrap();
+    let (result, _) = s.run(&mut host());
+    assert_eq!(result.unwrap(), Ended::Empty);
+    assert!(s.out("started").contains("--without-symbol"));
 }
 
 #[test]

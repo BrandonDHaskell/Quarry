@@ -640,6 +640,11 @@ impl Sandbox {
         self.exec_command(argv)
     }
 
+    /// As [`Sandbox::command`], for a command the caller also writes to.
+    pub fn command_with_input(&self, argv: &[String]) -> std::process::Command {
+        self.podman.command(self.exec_args(argv, true))
+    }
+
     /// Runs a short helper command as the agent, with `input` on its
     /// standard input, and returns its standard output separately. The
     /// tools use it to read and write files. It is bounded by `limit`
@@ -658,29 +663,29 @@ impl Sandbox {
         if self.state != State::Running {
             return Err("the sandbox isn't running".to_owned());
         }
+        let seconds = limit.as_secs().max(1).to_string();
+        let mut bounded = ["timeout", "-s", "KILL", &seconds]
+            .map(String::from)
+            .to_vec();
+        bounded.extend(argv.iter().cloned());
+        let args = self.exec_args(&bounded, input.is_some());
+        exec::run(self.podman.command(args), input, limit, max_stdout)
+    }
+
+    fn exec_command(&self, argv: &[String]) -> std::process::Command {
+        self.podman.command(self.exec_args(argv, false))
+    }
+
+    fn exec_args(&self, argv: &[String], input: bool) -> Vec<String> {
         let mut args = vec!["exec".to_owned()];
-        if input.is_some() {
+        if input {
             args.push("--interactive".to_owned());
         }
         args.push(format!("--user={0}:{0}", self.config.uid));
         args.push(format!("--workdir={WORK_DIR}"));
         args.push(self.name.clone());
-        let seconds = limit.as_secs().max(1).to_string();
-        args.extend(["timeout", "-s", "KILL", &seconds].map(String::from));
         args.extend(argv.iter().cloned());
-        exec::run(self.podman.command(args), input, limit, max_stdout)
-    }
-
-    fn exec_command(&self, argv: &[String]) -> std::process::Command {
-        let user = format!("--user={0}:{0}", self.config.uid);
-        let mut args = vec![
-            "exec".to_owned(),
-            user,
-            format!("--workdir={WORK_DIR}"),
-            self.name.clone(),
-        ];
-        args.extend(argv.iter().cloned());
-        self.podman.command(args)
+        args
     }
 
     /// Runs a script in a fresh container that sees the original source at

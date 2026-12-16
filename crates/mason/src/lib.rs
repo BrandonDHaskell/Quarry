@@ -8,7 +8,9 @@ pub mod agent;
 pub mod agent_loop;
 pub mod coding;
 mod edit;
+pub mod lsp;
 mod stuck;
+pub mod symbol;
 pub mod tools;
 
 /// The instructions to Qwen for a coding task.

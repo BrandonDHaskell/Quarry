@@ -7,6 +7,7 @@
 
 pub mod admit;
 mod fix;
+pub mod index;
 pub mod queue;
 pub mod recheck;
 pub mod run;

@@ -3,7 +3,7 @@
 # or with --queue in the queue folder, where quarry-queue@JOBS.service runs
 # it. Run as the maintainer.
 #
-#   scripts/foreman/stage-task.sh TASK_FOLDER NAME [--queue [--attempts N]]
+#   scripts/foreman/stage-task.sh TASK_FOLDER NAME [--queue [--attempts N] [--without-symbol]]
 #
 # TASK_FOLDER holds:
 #   task.json    the task file; "@TASK_DIR@" in it becomes the task's intake
@@ -12,6 +12,8 @@
 #                /home/quarry-intake/polyfetch.git 457336a..., or a prepared
 #                build and its SHA-256, as stage-prepared.sh prints them
 #   hidden/      the hidden test's files
+#   symbol.tar   optional: the index for the `symbol` tool, from
+#                `quarry task index`
 #   replay.json  optional: scripted replies instead of the model, for checks
 #
 # Replaces /home/quarry-intake/tasks/NAME (or queue/NAME). It also makes
@@ -19,19 +21,21 @@
 # queue skips a task it has already run under that name, so stage a rerun
 # under a new name. --attempts N (1 to 8) asks the queue for N attempts at
 # the task, each with its own seed and slot; `quarry queue results` lists
-# the ones that passed. The task is copied into a hidden folder first and
+# the ones that passed. --without-symbol keeps the `symbol` tool from the
+# agent, to compare (see stage-compare.sh). The task is copied into a hidden folder first and
 # renamed into place, so a running queue never sees half of it. The hidden
 # test is readable by
 # quarry, which runs the final check, but never mounted into the agent's
 # container.
 set -euo pipefail
 
-usage="usage: stage-task.sh TASK_FOLDER NAME [--queue [--attempts N]]"
+usage="usage: stage-task.sh TASK_FOLDER NAME [--queue [--attempts N] [--without-symbol]]"
 from=${1:?$usage}
 name=${2:?$usage}
 shift 2
 tasks=/home/quarry-intake/tasks
 attempts=
+without_symbol=
 while [ $# -gt 0 ]; do
   case $1 in
     --queue) tasks=/home/quarry-intake/queue ;;
@@ -39,6 +43,7 @@ while [ $# -gt 0 ]; do
       [ $# -ge 2 ] || { echo "$usage" >&2; exit 1; }
       attempts=$2
       shift ;;
+    --without-symbol) without_symbol=1 ;;
     *) echo "$usage" >&2; exit 1 ;;
   esac
   shift
@@ -51,6 +56,9 @@ die() { echo "stage-task.sh: $*" >&2; exit 1; }
 if [ -n "$attempts" ]; then
   [ "$tasks" = /home/quarry-intake/queue ] || die "--attempts needs --queue"
   [[ $attempts =~ ^[1-8]$ ]] || die "--attempts must be 1 to 8"
+fi
+if [ -n "$without_symbol" ] && [ "$tasks" != /home/quarry-intake/queue ]; then
+  die "--without-symbol needs --queue"
 fi
 [ -f "$from/task.json" ] || die "$from/task.json is missing"
 [ -f "$from/source" ] || die "$from/source is missing"
@@ -85,6 +93,8 @@ cp "$from/hidden/"* "$staging/hidden/"
 # Behaviour tests (assay), which the final check adds after its verdict.
 [ -d "$from/assay" ] && cp -r "$from/assay" "$staging/assay"
 [ -f "$from/replay.json" ] && cp "$from/replay.json" "$staging/replay.json"
+[ -f "$from/symbol.tar" ] && cp "$from/symbol.tar" "$staging/symbol.tar"
+[ -n "$without_symbol" ] && touch "$staging/without-symbol"
 [ -n "$attempts" ] && echo "$attempts" >"$staging/attempts"
 # From stage-recheck.sh: the diffs to recheck, and whether people wrote them.
 [ -d "$from/rechecks" ] && cp -r "$from/rechecks" "$staging/rechecks"

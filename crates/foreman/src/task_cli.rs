@@ -1,4 +1,4 @@
-//! `quarry task run`, `recheck` and `admit`: options and the summary
+//! `quarry task run`, `recheck`, `admit` and `index`: options and the summary
 //! printed at the end.
 
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use assay::Verdict;
 use task::Task;
 
-use crate::{Settings, admit, recheck};
+use crate::{Settings, admit, index, recheck};
 use ledger::screen;
 
 pub const USAGE: &str = "\
@@ -27,6 +27,7 @@ task options:
     --run-id ID       the run's ID (default: a new one); letters, digits, -_.
     --stop-file FILE  when FILE appears, ask the agent to stop and report
     --max-minutes N   the agent's time limit, replacing the task's
+    --without-symbol  don't give the agent the `symbol` tool, to compare
   A run that uses the model refuses to start while graphical.target is
   active or an account other than the harness's own has lingering on.
     --url URL, --model ID, --effort LEVEL, --seed N   as for agent
@@ -55,12 +56,20 @@ task options:
     --out DIR       where to make the task's folder, named after its id
     --slot DIR and --plain-source as for run
   Exits with 0 when the fix is accepted, 1 when it's rejected (it says why,
-  and makes no folder), and 2 when it couldn't be checked.";
+  and makes no folder), and 2 when it couldn't be checked.
+
+  quarry task index --task-dir DIR --module FOLDER --source DIR [options]
+    gives an admitted task the `symbol` tool: makes clangd's index of one
+    module of the prepared source, and adds it to the task's folder. It runs
+    the project's own code only. So far, only for tasks that use gbuild.
+    --module FOLDER the module to index, such as svl
+    --source DIR, --slot DIR and --plain-source as for admit";
 
 pub enum Command {
     Run(Box<Settings>),
     Recheck(Box<recheck::Settings>),
     Admit(Box<admit::Settings>),
+    Index(Box<index::Settings>),
 }
 
 /// Reads a `quarry task` command. Returns `None` when help was requested.
@@ -73,6 +82,7 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Command>, 
         Some("run") => Ok(parse_run(args)?.map(|s| Command::Run(Box::new(s)))),
         Some("recheck") => Ok(parse_recheck(args)?.map(|s| Command::Recheck(Box::new(s)))),
         Some("admit") => Ok(parse_admit(args)?.map(|s| Command::Admit(Box::new(s)))),
+        Some("index") => Ok(parse_index(args)?.map(|s| Command::Index(Box::new(s)))),
         Some("-h" | "--help") | None => Ok(None),
         Some(other) => Err(format!("unknown task command: {other}\n\n{USAGE}")),
     }
@@ -185,6 +195,37 @@ fn parse_admit(mut args: impl Iterator<Item = String>) -> Result<Option<admit::S
     }))
 }
 
+fn parse_index(mut args: impl Iterator<Item = String>) -> Result<Option<index::Settings>, String> {
+    let mut folder = None;
+    let mut module = None;
+    let mut source = None;
+    let mut slot = None;
+    let mut plain = false;
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--task-dir" => folder = Some(PathBuf::from(value()?)),
+            "--module" => module = Some(value()?),
+            "--source" => source = Some(PathBuf::from(value()?)),
+            "--slot" => slot = Some(PathBuf::from(value()?)),
+            "--plain-source" => plain = true,
+            "-h" | "--help" => return Ok(None),
+            _ => return Err(format!("unknown option: {arg}")),
+        }
+    }
+    let module = module.ok_or("--module FOLDER is required")?;
+    let source = source.ok_or("--source DIR is required")?;
+    let state = pit::cli::state_dir()?;
+    Ok(Some(index::Settings {
+        folder: folder.ok_or("--task-dir DIR is required")?,
+        module: module.trim_end_matches('/').to_owned(),
+        source: std::path::absolute(&source).map_err(|e| format!("{}: {e}", source.display()))?,
+        slot: slot.unwrap_or_else(|| state.join("slots/0")),
+        log_dir: state.join("tasks"),
+        require_snapshot: !plain,
+    }))
+}
+
 fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>, String> {
     let mut task = None;
     let mut out = None;
@@ -201,6 +242,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
     let mut run_id = None;
     let mut stop_file = None;
     let mut max_minutes: Option<u64> = None;
+    let mut without_symbol = false;
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
@@ -224,6 +266,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
                 }
                 run_id = Some(id);
             }
+            "--without-symbol" => without_symbol = true,
             "--stop-file" => stop_file = Some(PathBuf::from(value()?)),
             "--max-minutes" => {
                 let text = value()?;
@@ -251,6 +294,9 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
     let mut task = Task::load(&task.ok_or("--task FILE is required")?)?;
     if let Some(minutes) = max_minutes {
         task.limits.agent.max_time = Duration::from_secs(minutes * 60);
+    }
+    if without_symbol {
+        task.symbol = None;
     }
     let state = pit::cli::state_dir()?;
     let sandbox_limits = crate::sandbox_limits(&task.resources);
@@ -293,6 +339,7 @@ pub fn main(command: &Command) -> ExitCode {
         Command::Run(settings) => run(settings),
         Command::Recheck(settings) => run_recheck(settings),
         Command::Admit(settings) => run_admit(settings),
+        Command::Index(settings) => run_index(settings),
     }
 }
 
@@ -330,6 +377,25 @@ fn run_admit(settings: &admit::Settings) -> ExitCode {
     };
     eprintln!("log: {}", outcome.log.display());
     code
+}
+
+fn run_index(settings: &index::Settings) -> ExitCode {
+    match index::run(settings, &mut std::io::stderr()) {
+        Ok(made) => {
+            eprintln!(
+                "indexed {} files: {} ({} bytes)\nlog: {}",
+                made.files,
+                made.archive.display(),
+                made.bytes,
+                made.log.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("no index made: {}", screen::clean(&e));
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn run_recheck(settings: &recheck::Settings) -> ExitCode {

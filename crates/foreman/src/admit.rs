@@ -28,7 +28,7 @@ use crate::fix::{self, Fix, Stop, rejected};
 /// Runs of the tests on each version of the source.
 const RUNS: usize = 6;
 /// What `stage-task.sh` replaces with the task's folder.
-const TASK_DIR: &str = "@TASK_DIR@";
+pub(crate) const TASK_DIR: &str = "@TASK_DIR@";
 const READ_TIME: Duration = Duration::from_secs(30);
 const MAX_TEST_FILE: usize = 1024 * 1024;
 
