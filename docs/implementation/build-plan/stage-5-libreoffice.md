@@ -132,7 +132,15 @@ Written on December 15, 2026, before any run with the tool, so the results can't
 
 **What is compared.** The same tasks, limits, model and build, with one difference: whether Qwen is offered `symbol`. Offering it adds the tool's description and one line to the task. Runs where Qwen has the tool but doesn't use it still count, because offering it is the choice being tested.
 
-**Tasks:** three bugs. The spare bug's fix is in one file, so `symbol` has little to add there, which makes it a check for harm. The other two, still to be admitted, should be fixes across two or three files of a large module, where finding the way matters.
+**Tasks:** three bugs, chosen and admitted before any run.
+
+| Bug | Fix | Module | Files changed | Why |
+|---|---|---|---|---|
+| Negative numbers too large for a fraction format (the spare) | `9d756584c00a` | `svl`, 85 source files | 1 | `symbol` has little to add, so it's a check for harm |
+| Undo leaves pictures pasted from HTML | `0e5cc05714cf` | `sc`, 1,153 source files | 3 | Finding the way matters |
+| Icon set comparisons change when saved as ODS | `ebfdfadbefd8` | `sc` | 2 | As above: one file saves, the other loads |
+
+Two of the three are in Calc, so the result says little about other modules.
 
 **Runs:** 10 rounds. Each round runs every task once with the tool and once without, and which goes first alternates (`stage-compare.sh`). That is 60 runs, one at a time. The number is fixed in advance: nobody stops early because the result looks good.
 
@@ -327,3 +335,7 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - `quarry task index` makes it for a task that's already admitted, so admission doesn't have to be repeated. It only handles gbuild so far.
   - **Measured through the harness:** 2 to 3 s a question for `svl`. For Writer's module, `sw`, with 1,241 files, 3 to 7 s a question, a 73 MB index made in under 4.5 minutes, and 4.6 GB at most for the container while making it. That's over the 5 s set beforehand for later answers, and the 4 GB, which were set with `svl` in mind. It's accepted because the container has 16 GB and a build takes longer than a question.
   - Both known answers now ask `symbol` one question, so it's tried as `quarry` before Qwen gets it.
+- **Two more bugs admitted, December 15, 2026,** for the comparison. The maintainer approved both descriptions.
+  - Undo of pasted pictures: 141 other tests must keep passing, 14 min to admit. Icon set comparisons: 96 other tests, 11 min.
+  - Their indexes cover all 1,153 files of `sc`, took 4 min each to make and are 65 MB.
+  - **Rejected:** a Writer bug (`6c987fe8d277`). Its fix deletes a faulty 16-line check from a function and adds nothing there, which the cheating scan takes for emptying the function. That's a false alarm: deleting code can be the right fix. The scan stays as it is until the comparison is over, then needs fixing.
