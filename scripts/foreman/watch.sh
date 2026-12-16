@@ -4,7 +4,8 @@
 # second has each agent's latest steps, a pane for each slot. Ctrl-b n moves
 # between windows, and Ctrl-b z fills the screen with one pane. It only reads.
 # Run it as yourself on the trial host, over SSH or not; running it again
-# returns to the same view.
+# returns to the same view. Scrolling or dragging over a pane freezes it (tmux's
+# copy mode); all but the log and the shell carry on after about 10 seconds.
 #
 #   scripts/foreman/watch.sh              open the view, or return to it
 #   scripts/foreman/watch.sh stop         close the view; runs carry on
@@ -24,16 +25,53 @@ usage() { sed -n '/^#   scripts/s/^# *//p' "$self" >&2; exit 2; }
 # Text from a run may hold terminal control codes: keep plain characters only.
 plain() { LC_ALL=C tr -cd '\n -~'; }
 
+# A pane in copy mode shows a still picture while its program carries on, which
+# looks as if nothing is happening. The mouse is enough to start it, so leave it
+# after five looks in a row, 2 seconds apart: time enough to copy something.
+frozen=0
+unfreeze() {
+  [ -n "${TMUX_PANE:-}" ] || return 0
+  case $(tmux display-message -p -t "$TMUX_PANE" '#{pane_in_mode}' 2>/dev/null) in
+    '' | 0) frozen=0 ;;
+    *) frozen=$((frozen + 1)) ;;
+  esac
+  if [ "$frozen" -ge 5 ]; then
+    tmux copy-mode -q -t "$TMUX_PANE" 2>/dev/null || true
+    frozen=0
+  fi
+}
+
 # Redraws what "$@" prints every 2 seconds, cut to the pane's size.
 redraw() {
   local text cols
   while true; do
+    unfreeze
     rows=$(tput lines) cols=$(tput cols)
     text=$("$@" 2>&1) || true
     tput clear
     head -n "$((rows - 1))" <<<"$text" | cut -c "1-$cols"
     sleep 2
   done
+}
+
+# One line on whether the queue is working, from its service and the table of
+# runs in $1. The table alone can't say: it stays as it was when the queue ends.
+queue_state() {
+  local active going waiting why when
+  active=$(systemctl list-units --plain --no-legend --state=active,activating,deactivating 'quarry-queue@*') || true
+  going=$(awk '$2 == "running"' <<<"$1" | wc -l)
+  waiting=$(awk '$2 == "pending"' <<<"$1" | wc -l)
+  why=$(sed -n 's/^STOPPED STARTING TASKS: //p' <<<"$1")
+  when=$(date -d "@$(stat -c %Y "$STATUS")" '+%a %H:%M')
+  if [ -n "$active" ]; then
+    echo "RUNNING: $going going, $waiting waiting${why:+; starting no more: $why}"
+  elif [ "$going" != 0 ]; then
+    echo "CUT OFF at $when: the queue ended with $going going and $waiting waiting"
+  elif [ -n "$why" ] || [ "$waiting" != 0 ]; then
+    echo "STOPPED at $when, $waiting waiting: ${why:-the queue ended early}"
+  else
+    echo "FINISHED at $when: nothing is running"
+  fi
 }
 
 # Runs not finished yet, then the newest finished ones.
@@ -44,6 +82,10 @@ queue() {
     echo "can't read $STATUS: has a queue run, and are you in quarry-review?"
     return
   fi
+  queue_state "$text"
+  echo
+  # A queue that halted puts its reason above the table; queue_state shows it.
+  text=$(sed -n '/^TASK /,$p' <<<"$text")
   head -n 1 <<<"$text"
   awk 'NR > 1 && NF && $2 != "done" && $2 != "stopped"' <<<"$text"
   echo
@@ -91,7 +133,8 @@ server() {
     }' <<<"$text")
   awk -v running="$running" -v waiting="$waiting" -v cache="$cache" -v preempted="$preempted" \
     -v hits="$hits" -v queries="$queries" 'BEGIN {
-      printf "requests     %s running, %s waiting\n", running, waiting
+      if (running == "0" && waiting == "0") print "requests     none: the model is idle"
+      else printf "requests     %s running, %s waiting\n", running, waiting
       printf "cache used   %s\n", (cache == "-" ? "-" : sprintf("%.1f%%", cache * 100))
       printf "cache hits   %s\n", (queries + 0 > 0 ? sprintf("%.0f%% since start", 100 * hits / queries) : "-")
       printf "preemptions  %s since start\n", preempted
@@ -123,6 +166,7 @@ server_loop() {
   # shellcheck disable=SC2064 # the file's name is wanted now
   trap "rm -f -- '$out'" EXIT
   while true; do
+    unfreeze
     server >"$out" 2>&1 || true
     cols=$(tput cols)
     tput clear
@@ -131,26 +175,43 @@ server_loop() {
   done
 }
 
+# The model server logs every request, and the server pane makes one every 2
+# seconds, which would bury everything else: leave those lines out.
 log() {
+  local show
+  show=(sudo journalctl --quiet --no-pager --output short --grep '^(?!.*uri="/metrics")'
+    --unit 'quarry-queue@*' --unit 'quarry-task@*' --unit quarry-verify.service --unit 'quarry-vllm@*')
   while true; do
-    sudo journalctl --follow --lines 30 --output short \
-      --unit 'quarry-queue@*' --unit 'quarry-task@*' --unit quarry-verify.service --unit 'quarry-vllm@*' || true
+    # --follow with --grep shows no earlier lines, so print those first. With
+    # --grep, --lines gives the newest first.
+    "${show[@]}" --lines 30 | tac || true
+    "${show[@]}" --follow --lines 0 || true
     read -r -p "the log stopped; press Enter to follow it again " || exit 0
   done
 }
 
 open() {
-  local top left right slot
+  local top left right slot version
   command -v tmux >/dev/null || { echo "watch.sh: tmux isn't installed" >&2; exit 1; }
   # A terminal this host has no definition for would stop tmux from starting.
   if ! infocmp "${TERM:-}" >/dev/null 2>&1; then export TERM=xterm-256color; fi
-  if ! tmux has-session -t "=$SESSION" 2>/dev/null; then
+  version=$(sha256sum "$self" | cut -d ' ' -f 1)
+  if tmux has-session -t "=$SESSION" 2>/dev/null; then
+    # Its panes still run the script as it was when the view was opened.
+    if [ "$(tmux show-options -qv -t "=$SESSION:" @quarry-watch-version)" != "$version" ]; then
+      echo "watch.sh has changed since this view was opened, and the view still runs the old one."
+      echo "To update it, run: scripts/foreman/watch.sh stop, then watch.sh again."
+      echo "Runs carry on, but stop closes the view's shell and anything running in it."
+      read -r -p "Press Enter to open the old view, or Ctrl-C to leave " || exit 1
+    fi
+  else
     # Queue and log on the left; server, hardware and a shell on the right.
     top=$(tmux new-session -d -P -F '#{pane_id}' -s "$SESSION" -x 200 -y 50 "exec '$self' queue")
     right=$(tmux split-window -h -l 38% -P -F '#{pane_id}' -t "$top" "exec '$self' server")
     left=$(tmux split-window -v -l 50% -P -F '#{pane_id}' -t "$top" "exec '$self' log")
     right=$(tmux split-window -v -l 80% -P -F '#{pane_id}' -t "$right" "exec '$self' hardware")
     right=$(tmux split-window -v -l 80% -P -F '#{pane_id}' -t "$right" -c "$(readlink -f "$(dirname "$self")/../..")")
+    tmux set-option -t "=$SESSION:" @quarry-watch-version "$version"
     tmux rename-window -t "$top" run
     right=$(tmux new-window -d -P -F '#{pane_id}' -t "=$SESSION:" -n agents "exec '$self' agent 0")
     for slot in 1 2 3; do
