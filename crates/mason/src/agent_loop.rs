@@ -24,6 +24,8 @@ const MAX_ATTEMPTS: u32 = 3;
 pub const STOP_GRACE_REQUESTS: u64 = 2;
 pub const STOP_NOTE: &str = "The operator has asked you to stop now. Don't start new work: \
 call `finish` with a summary of what you changed, what you checked, and what remains.";
+/// With this many requests left, the agent is told to finish now.
+const LAST_REQUESTS: u64 = 5;
 /// A rough upper bound on tokens per byte of new text, for the context check.
 const BYTES_PER_TOKEN: u64 = 3;
 
@@ -222,6 +224,58 @@ pub fn run(
     })
 }
 
+/// How near the run is to the first limit it will reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Left {
+    Plenty,
+    /// Over four fifths of some limit is used.
+    Little,
+    /// Room for about [`LAST_REQUESTS`] more requests.
+    Last,
+}
+
+/// What the next request leaves of each limit.
+struct Room {
+    requests: u64,
+    max_requests: u64,
+    tokens: u64,
+    max_tokens: u64,
+    /// The next request's own size, which later ones will at least match.
+    prompt: u64,
+    time: Duration,
+    max_time: Duration,
+    /// The model's context, less what a reply may use.
+    context: Option<u64>,
+}
+
+impl Room {
+    /// How near the end is, and about how many requests still fit.
+    fn left(&self) -> (Left, u64) {
+        let requests = self.requests.min(self.tokens / self.prompt.max(1));
+        let fifth = |part: u64, whole: u64| part.saturating_mul(5) < whole;
+        let twentieth = |part: u64, whole: u64| part.saturating_mul(20) < whole;
+        let spare = self
+            .context
+            .map(|whole| (whole.saturating_sub(self.prompt), whole));
+        let seconds = (self.time.as_secs(), self.max_time.as_secs());
+        let left = if requests <= LAST_REQUESTS
+            || twentieth(seconds.0, seconds.1)
+            || spare.is_some_and(|(part, whole)| twentieth(part, whole))
+        {
+            Left::Last
+        } else if fifth(self.requests, self.max_requests)
+            || fifth(self.tokens, self.max_tokens)
+            || fifth(seconds.0, seconds.1)
+            || spare.is_some_and(|(part, whole)| fifth(part, whole))
+        {
+            Left::Little
+        } else {
+            Left::Plenty
+        };
+        (left, requests)
+    }
+}
+
 struct Run<'a> {
     settings: &'a Settings<'a>,
     client: &'a dyn Model,
@@ -294,6 +348,7 @@ impl Run<'_> {
             .push(Message::new(Role::System, s.instructions));
         self.messages.push(Message::new(Role::User, s.prompt));
         let mut no_action = 0;
+        let mut warned = Left::Plenty;
         // The step at which the agent was asked to stop.
         let mut asked_to_stop: Option<u64> = None;
         loop {
@@ -312,6 +367,9 @@ impl Run<'_> {
                         asked_to_stop = Some(self.step);
                     }
                 }
+            }
+            if self.step > 0 && asked_to_stop.is_none() {
+                warned = self.warn_if_low(warned, model.max_model_len)?;
             }
             self.step += 1;
             let reply = match self.request(&model.id, &tool_definitions)? {
@@ -388,6 +446,57 @@ impl Run<'_> {
         }
     }
 
+    /// Tells the agent once when a limit comes near, and once more when it
+    /// has only a few requests left. Without this it doesn't know, and is cut
+    /// off with the work done but not reported.
+    fn warn_if_low(&mut self, warned: Left, max_model_len: Option<u64>) -> Result<Left, String> {
+        let limits = &self.settings.limits;
+        let room = Room {
+            requests: u64::from(limits.max_requests).saturating_sub(self.step),
+            max_requests: u64::from(limits.max_requests),
+            tokens: limits.max_tokens.saturating_sub(self.tokens.total()),
+            max_tokens: limits.max_tokens,
+            prompt: self.next_prompt(),
+            time: self.deadline.saturating_duration_since(Instant::now()),
+            max_time: limits.max_time,
+            context: max_model_len.map(|max| max.saturating_sub(u64::from(limits.reply_tokens))),
+        };
+        let (left, requests) = room.left();
+        if left <= warned {
+            return Ok(warned);
+        }
+        let text = match left {
+            Left::Last => {
+                "Your budget is almost used up. Leave nothing broken or half done, then call \
+                 `finish`, or the run ends without your summary."
+                    .to_owned()
+            }
+            _ => format!(
+                "Most of your budget is used: at most {requests} more requests, perhaps fewer. \
+                 Stop exploring. If the work isn't done, do the essential part now. Then check it \
+                 and call `finish`."
+            ),
+        };
+        self.event(
+            "budget_warning",
+            json!({"last": left == Left::Last, "requests_left": requests, "text": text}),
+        )?;
+        self.messages.push(Message::new(Role::User, text));
+        Ok(left)
+    }
+
+    /// About how many tokens the next request will send.
+    fn next_prompt(&self) -> u64 {
+        let new_bytes: usize = self.messages[self.sent..]
+            .iter()
+            .map(|m| serde_json::to_vec(m).map_or(0, |v| v.len()))
+            .sum();
+        let earlier = self
+            .last_usage
+            .map_or(0, |u| u.prompt_tokens.saturating_add(u.completion_tokens));
+        earlier.saturating_add(new_bytes as u64 / BYTES_PER_TOKEN)
+    }
+
     /// Checks the limits before the next request.
     fn check_budgets(&mut self, max_model_len: Option<u64>) -> Result<Option<Stop>, String> {
         let limits = &self.settings.limits;
@@ -398,14 +507,7 @@ impl Run<'_> {
         if Instant::now() >= self.deadline {
             return budget(Budget::WallClock);
         }
-        let new_bytes: usize = self.messages[self.sent..]
-            .iter()
-            .map(|m| serde_json::to_vec(m).map_or(0, |v| v.len()))
-            .sum();
-        let earlier = self
-            .last_usage
-            .map_or(0, |u| u.prompt_tokens.saturating_add(u.completion_tokens));
-        let prompt = earlier.saturating_add(new_bytes as u64 / BYTES_PER_TOKEN);
+        let prompt = self.next_prompt();
         if self.tokens.total().saturating_add(prompt) > limits.max_tokens {
             return budget(Budget::Tokens);
         }
@@ -535,5 +637,96 @@ impl Run<'_> {
         let line = screen::one_line(&format!("{name} {detail}"), 160);
         // Progress lines are a courtesy; the log is the record.
         let _ = writeln!(self.progress, "  {line}{status}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn room() -> Room {
+        Room {
+            requests: 150,
+            max_requests: 200,
+            tokens: 15_000_000,
+            max_tokens: 20_000_000,
+            prompt: 60_000,
+            time: Duration::from_secs(9_000),
+            max_time: Duration::from_secs(14_400),
+            context: Some(245_000),
+        }
+    }
+
+    #[test]
+    fn each_limit_gives_its_own_warning() {
+        assert_eq!(room().left(), (Left::Plenty, 150));
+        for (near, want) in [
+            (
+                Room {
+                    requests: 39,
+                    ..room()
+                },
+                (Left::Little, 39),
+            ),
+            (
+                Room {
+                    requests: 5,
+                    ..room()
+                },
+                (Left::Last, 5),
+            ),
+            // Tokens for 33 more requests of this size, then for 4.
+            (
+                Room {
+                    tokens: 2_000_000,
+                    ..room()
+                },
+                (Left::Little, 33),
+            ),
+            (
+                Room {
+                    tokens: 240_000,
+                    ..room()
+                },
+                (Left::Last, 4),
+            ),
+            (
+                Room {
+                    time: Duration::from_secs(2_800),
+                    ..room()
+                },
+                (Left::Little, 150),
+            ),
+            (
+                Room {
+                    time: Duration::from_secs(700),
+                    ..room()
+                },
+                (Left::Last, 150),
+            ),
+            (
+                Room {
+                    prompt: 200_000,
+                    ..room()
+                },
+                (Left::Little, 75),
+            ),
+            (
+                Room {
+                    prompt: 240_000,
+                    ..room()
+                },
+                (Left::Last, 62),
+            ),
+        ] {
+            assert_eq!(near.left(), want);
+        }
+        // A server that doesn't say how long its context is.
+        let unknown = Room {
+            context: None,
+            prompt: 70_000,
+            ..room()
+        };
+        assert_eq!(unknown.left().0, Left::Plenty);
     }
 }

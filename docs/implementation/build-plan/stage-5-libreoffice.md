@@ -71,7 +71,12 @@ Work in this order.
 - [x] Generate the build information clangd needs for the task's module.
 - [x] Add the tool, which finds where something is defined and used.
 - [x] Measure its memory and startup time. Leave it out if it doesn't fit in the sandbox.
-- [ ] Compare runs with and without it, on the spare bug and two more (see [Does `symbol` help?](#does-symbol-help)).
+- [x] Compare runs with and without it, on the spare bug and two more (see [Does `symbol` help?](#does-symbol-help)).
+
+**Improvements from the 60 runs** (see [Do the improvements help?](#do-the-improvements-help))
+- [x] Raise the limits, warn Qwen when one is near, and tell it to finish once the tests pass.
+- [ ] Fix the cheating scan's two kinds of false alarm.
+- [ ] Run the same three bugs again, and compare.
 
 **6. Run agents in parallel**
 - [ ] Work out how many LibreOffice agents fit in memory, and test that number.
@@ -173,6 +178,25 @@ So it will find a large effect, but can't prove a small one or that there is non
 **Left-out runs.** A run that ends in a harness error says nothing about Qwen, so it's left out, listed by name and repeated. If such errors happen mostly on one side, the tool may be causing them, and that counts against it.
 
 **Before reading the result,** the maintainer reads some passing diffs from each side: the final check can pass a poor fix.
+
+## Do the improvements help?
+
+Written on December 16, 2026, before any run with them.
+
+**What changed,** after the 60 runs above:
+- **Limits:** 200 requests and 20 million tokens for these three bugs, instead of 100 and 6 million. The time limits are the same.
+- **Warnings:** one when four fifths of any limit is used (requests, tokens, time or the model's context), and one when about five requests are left.
+- **Instructions:** finish once the cause is fixed and the tests pass, keep scratch files in `/tmp`, remove debugging code, and make several calls in one reply.
+- **Cheating scan:** its two kinds of false alarm are fixed.
+
+**The runs:** the same three bugs, 10 attempts each, without `symbol`, one at a time. They are compared with the 30 runs without `symbol` from the night before.
+
+**The rules:**
+1. **Passes** come first, judged as for `symbol`: better or worse only if the whole 95% interval of the difference is on one side of zero. Last time's false alarms are counted again with the fixed scan, so 19 of 30 rather than 18.
+2. If the passes don't clearly differ, **runs that end with `finish`** decide, judged the same way. Last time: 9 of 30.
+3. Tokens don't count, because their limit changed. Time, requests and scratch files left in the diff are shown.
+
+**Weaker than the last comparison:** the two sets ran on different nights, and several things changed at once. So it can show whether the changes help together, but not which one did.
 
 ## Limits
 
@@ -339,3 +363,23 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - Undo of pasted pictures: 141 other tests must keep passing, 14 min to admit. Icon set comparisons: 96 other tests, 11 min.
   - Their indexes cover all 1,153 files of `sc`, took 4 min each to make and are 65 MB.
   - **Rejected:** a Writer bug (`6c987fe8d277`). Its fix deletes a faulty 16-line check from a function and adds nothing there, which the cheating scan takes for emptying the function. That's a false alarm: deleting code can be the right fix. The scan stays as it is until the comparison is over, then needs fixing.
+- **Does `symbol` help? Can't tell. December 16, 2026,** release `stage5-symbol-1`, all 60 runs, none left out. The rules above were not changed.
+
+  | | With | Without |
+  |---|---|---|
+  | Passed | 17 of 30 | 18 of 30 |
+  | Spare bug | 9 of 10 | 9 of 10 |
+  | Icon sets | 8 of 10 | 9 of 10 |
+  | Undo of pasted pictures | 0 of 10 | 0 of 10 |
+  | Median tokens | 5.5 million | 5.2 million |
+
+  - **Result by the rules:** pass rate -3% (95% interval -27% to +20%), no clear difference. Tokens 1.16 times as many (0.89 to 1.53), can't tell. Time, which doesn't decide, was 1.24 times as long (1.05 to 1.47).
+  - **Qwen hardly used it:** 5 lookups in 4 of the 30 runs that had it. All worked, in 2 to 6 s. So this measures offering the tool, not its answers.
+  - **The limits blunted it.** 42 of the 60 runs ran out: 20 of requests, 22 of tokens. The token limit assumed 60,000 tokens a request, but conversations grew to as much as 156,000.
+  - **Decision:** `symbol` stays as an option, off unless a task has an index. No more work on it for now.
+- **What the same 60 runs say about Quarry:**
+  - 18 of the 35 that passed were cut off at a limit, with the fix made but `finish` not called.
+  - About 87% of the 4,215 shell commands searched or read files, nearly always in preference to `search` and `view_file`.
+  - **The cheating scan raised four false alarms,** all for test programs Qwen wrote for itself and left in the project. One of those runs passed every test. With the deleted code in the rejected Writer bug, that makes two kinds to fix.
+  - Scratch files stayed in some diffs, two of them passing. Some failed diffs kept debug output.
+  - **Undo of pasted pictures** is a fair failure. In 15 of 20 runs Undo worked but Redo didn't bring the picture back, as the description asks. LibreOffice's fix also stops the picture's name from being recorded, and none of Qwen's did. One run didn't fix Undo, and four changed nothing.
