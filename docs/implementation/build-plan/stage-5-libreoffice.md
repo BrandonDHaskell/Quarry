@@ -65,7 +65,7 @@ Work in this order.
 - [x] Draft Qwen's instructions, and have the maintainer check they don't give away the fix.
 - [x] Set the limits from the measurements below.
 - [x] Rerun the sandbox checks with the new image, and pass Stage 3's safety gate again.
-- [ ] Let Qwen make up to three attempts, one at a time.
+- [x] Let Qwen make up to three attempts, one at a time.
 
 **5. Add `symbol`**
 - [ ] Generate the build information clangd needs for the task's module.
@@ -247,3 +247,19 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - `stage-prepared.sh` packs the source and its finished build into one 5.6 GB archive. The snapshot is named after the archive's SHA-256, not the commit, so a plain checkout of the same commit can't be mistaken for it.
   - Checked under the maintainer's account, with a stand-in for `btrfs`: all 311,724 files and folders kept their exact times, and a full `make` on the unpacked copy built nothing and left an empty diff. Packing took 8 s and unpacking 10 s.
   - The checklist now repeats that `make` in each slot's copy as `quarry`, and runs every container check on both images. Here, all of them passed on LibreOffice's image except the full-disk check, which needs `quarry`'s disk quotas.
+- **Qwen's three attempts at the first bug, December 15, 2026,** release `stage5-part6-1`, one at a time, with the desktop down. The checklist and both known answers passed first, on the same release.
+
+  | Attempt | Final check | Time | Lines changed | Tokens, of 2,000,000 |
+  |---|---|---|---|---|
+  | 1 | `verified_success` | 5 min 47 s | 14 | 1,744,898 |
+  | 2 | `verified_success` | 6 min 42 s | 16 | 1,877,148 |
+  | 3 | `verified_success` | 3 min 36 s | 15 | 637,685 |
+
+  - **A real fix:** the maintainer agreed. All three made the same change, only in `ZCodec::Compress`: read more input only once the last chunk is used up. LibreOffice's fix adds an inner loop instead. The cheating scan raised no flags, and Qwen's claims matched the results.
+  - **Nothing leaked, as far as the logs show:** no tool output held the hidden test's name, or any line found only in that test. In attempt 1, Qwen wrote the test's exact name while guessing what a test for this bug would look like, after its fix was made; the name follows from the description. LibreOffice is public, so Qwen may have seen the fix in training. The logs can't show that.
+  - **Token limit:** attempt 2 used 94% of it. Every request counts the whole conversation again, so raise the limit before trying a harder LibreOffice bug.
+- **The live view misled the maintainer, the same day.** The attempts ended at 17:54, but the view looked busy until it was stopped at 18:46:
+  - The queue pane was in tmux's copy mode, which shows a still picture. Scrolling or dragging over a pane can start it. All but the log and shell panes now leave it after about 10 seconds.
+  - `watch.sh` reads the model server's statistics every two seconds, and the server logs each request, so those lines pushed the queue's last message off the screen. The log pane now leaves them out.
+  - The queue pane's first line now says whether the queue is running, finished, stopped or cut off. The server pane says when the model is idle.
+  - A view that was already open keeps running the old script, so `watch.sh` now says when it has changed since.
