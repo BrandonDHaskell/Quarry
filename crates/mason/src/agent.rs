@@ -480,6 +480,43 @@ mod tests {
     }
 
     #[test]
+    fn warns_once_when_a_limit_is_near_and_once_at_the_end() {
+        let look = || {
+            reply(
+                [call(0, "search", &json!({"mode": "files", "pattern": "*"}))],
+                "tool_calls",
+            )
+        };
+        let mut script: Vec<Scripted> = (0..39).map(|_| look()).collect();
+        script.push(finish("done"));
+        let mut s = setup(script, 100_000);
+        s.settings.limits.max_requests = 40;
+        let (outcome, events, _) = go(&s);
+        assert_eq!(outcome.stop, StopReason::Finished);
+        let warnings: Vec<_> = events
+            .iter()
+            .filter(|e| e["event"] == "budget_warning")
+            .map(|e| {
+                (
+                    e["step"].as_u64(),
+                    e["last"].as_bool(),
+                    e["requests_left"].as_u64(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            warnings,
+            [
+                (Some(33), Some(false), Some(7)),
+                (Some(35), Some(true), Some(5))
+            ]
+        );
+        let sent = s.server.requests().pop().unwrap()["messages"].to_string();
+        assert_eq!(sent.matches("Stop exploring").count(), 1);
+        assert_eq!(sent.matches("almost used up").count(), 1);
+    }
+
+    #[test]
     fn stops_at_the_token_limit() {
         // Each reply reports a 400-token prompt. After two, 800 tokens are
         // used and the next prompt would be over 400 more.

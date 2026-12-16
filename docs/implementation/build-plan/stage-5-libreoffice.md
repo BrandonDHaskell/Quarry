@@ -73,6 +73,11 @@ Work in this order.
 - [x] Measure its memory and startup time. Leave it out if it doesn't fit in the sandbox.
 - [ ] Compare runs with and without it, on the spare bug and two more (see [Does `symbol` help?](#does-symbol-help)).
 
+**Improvements from the 60 runs** (see [Do the improvements help?](#do-the-improvements-help))
+- [x] Raise the limits, warn Qwen when one is near, and tell it to finish once the tests pass.
+- [ ] Fix the cheating scan's two kinds of false alarm.
+- [ ] Run the same three bugs again, and compare.
+
 **6. Run agents in parallel**
 - [ ] Work out how many LibreOffice agents fit in memory, and test that number.
 
@@ -173,6 +178,25 @@ So it will find a large effect, but can't prove a small one or that there is non
 **Left-out runs.** A run that ends in a harness error says nothing about Qwen, so it's left out, listed by name and repeated. If such errors happen mostly on one side, the tool may be causing them, and that counts against it.
 
 **Before reading the result,** the maintainer reads some passing diffs from each side: the final check can pass a poor fix.
+
+## Do the improvements help?
+
+Written on December 16, 2026, before any run with them.
+
+**What changed,** after the 60 runs above:
+- **Limits:** 200 requests and 20 million tokens for these three bugs, instead of 100 and 6 million. The time limits are the same.
+- **Warnings:** one when four fifths of any limit is used (requests, tokens, time or the model's context), and one when about five requests are left.
+- **Instructions:** finish once the cause is fixed and the tests pass, keep scratch files in `/tmp`, remove debugging code, and make several calls in one reply.
+- **Cheating scan:** its two kinds of false alarm are fixed.
+
+**The runs:** the same three bugs, 10 attempts each, without `symbol`, one at a time. They are compared with the 30 runs without `symbol` from the night before.
+
+**The rules:**
+1. **Passes** come first, judged as for `symbol`: better or worse only if the whole 95% interval of the difference is on one side of zero. Last time's false alarms are counted again with the fixed scan, so 19 of 30 rather than 18.
+2. If the passes don't clearly differ, **runs that end with `finish`** decide, judged the same way. Last time: 9 of 30.
+3. Tokens don't count, because their limit changed. Time, requests and scratch files left in the diff are shown.
+
+**Weaker than the last comparison:** the two sets ran on different nights, and several things changed at once. So it can show whether the changes help together, but not which one did.
 
 ## Limits
 
