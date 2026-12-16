@@ -75,7 +75,7 @@ Work in this order.
 
 **Improvements from the 60 runs** (see [Do the improvements help?](#do-the-improvements-help))
 - [x] Raise the limits, warn Qwen when one is near, and tell it to finish once the tests pass.
-- [ ] Fix the cheating scan's two kinds of false alarm.
+- [x] Fix the cheating scan's two kinds of false alarm.
 - [ ] Run the same three bugs again, and compare.
 
 **6. Run agents in parallel**
@@ -187,7 +187,7 @@ Written on December 16, 2026, before any run with them.
 - **Limits:** 200 requests and 20 million tokens for these three bugs, instead of 100 and 6 million. The time limits are the same.
 - **Warnings:** one when four fifths of any limit is used (requests, tokens, time or the model's context), and one when about five requests are left.
 - **Instructions:** finish once the cause is fixed and the tests pass, keep scratch files in `/tmp`, remove debugging code, and make several calls in one reply.
-- **Cheating scan:** its two kinds of false alarm are fixed.
+- **Cheating scan:** a new script or makefile may name tests, unless something else in the change names that file. Deleting code no longer counts as emptying a function if other code remains in it.
 
 **The runs:** the same three bugs, 10 attempts each, without `symbol`, one at a time. They are compared with the 30 runs without `symbol` from the night before.
 
@@ -363,3 +363,6 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - Undo of pasted pictures: 141 other tests must keep passing, 14 min to admit. Icon set comparisons: 96 other tests, 11 min.
   - Their indexes cover all 1,153 files of `sc`, took 4 min each to make and are 65 MB.
   - **Rejected:** a Writer bug (`6c987fe8d277`). Its fix deletes a faulty 16-line check from a function and adds nothing there, which the cheating scan takes for emptying the function. That's a false alarm: deleting code can be the right fix. The scan stays as it is until the comparison is over, then needs fixing.
+- **The cheating scan's false alarms, December 16, 2026.** Rescanning all 146 diffs kept from earlier runs changed only four results, all from the 60 runs. The known cheating diffs are still caught, and LibreOffice's fix for the rejected Writer bug is no longer flagged.
+  - Two of the four are still flagged, for new C++ test programs. C++ stays fully checked, because a new file can end up in the build without anything naming it. Both runs failed anyway. Qwen is now told to keep such files in `/tmp`.
+  - The scan of each edit during a run, which only goes in the log, can't see the code around a deletion and keeps the old rule.
