@@ -68,9 +68,9 @@ Work in this order.
 - [x] Let Qwen make up to three attempts, one at a time.
 
 **5. Add `symbol`**
-- [ ] Generate the build information clangd needs for the task's module.
+- [x] Generate the build information clangd needs for the task's module.
 - [ ] Add the tool, which finds where something is defined and used.
-- [ ] Measure its memory and startup time. Leave it out if it doesn't fit in the sandbox.
+- [x] Measure its memory and startup time. Leave it out if it doesn't fit in the sandbox.
 - [ ] Try the spare bug with and without it, and compare.
 
 **6. Run agents in parallel**
@@ -263,3 +263,20 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - `watch.sh` reads the model server's statistics every two seconds, and the server logs each request, so those lines pushed the queue's last message off the screen. The log pane now leaves them out.
   - The queue pane's first line now says whether the queue is running, finished, stopped or cut off. The server pane says when the model is idle.
   - A view that was already open keeps running the old script, so `watch.sh` now says when it has changed since.
+- **clangd fits in the sandbox, December 15, 2026.** Measured for the spare bug's module, `svl` (85 source files), before its fix, in a container with no network, 16 GB and 8 CPUs:
+
+  | | Measured | Limit set beforehand |
+  |---|---|---|
+  | Most memory, while indexing the module | 1.3 GB | 4 GB |
+  | Most memory, while answering | 0.8 GB | 4 GB |
+  | Start until ready, index already made | 0.2 s | 30 s, with the first answer |
+  | Finding a name's uses | up to 1 s | 5 s |
+  | Making the index | 5.6 s, 14 MB | |
+
+  - **Build information:** LibreOffice's `make gbuildtojson` took 43 s and its `bin/gbuild-to-ide --ide vim` then wrote `compile_commands.json` for all 9,335 files. Only the module's entries are kept. The script expects settings that `make` normally gives it, so they are passed by hand. A full `make` afterwards still builds nothing.
+  - **Image:** clangd 19 is the last layer, so the compiler is unchanged and the finished build stays valid. It adds 58 MB to download and 288 MB to the image. The container checks pass on it, except the full-disk check, which needs disk quotas.
+  - **Right answers:** for two functions, the same lines as a text search. For `GetOutputString`, which many classes have, 9 uses of one version instead of 38 lines of text in the module.
+  - **After an edit** clangd re-reads what changed when it starts, even with the index read-only: 1.1 s after edits to two sources and two headers. New functions were found and moved lines were right.
+  - **For the tool:** clangd answers "nothing found" until its index is loaded, so the tool must wait for that. Functions that share a name need an answer each.
+  - **Not covered:** uses in other modules, which the text search still finds.
+- **Token limit for the spare bug, December 15, 2026:** 6,000,000, agreed by the maintainer. Every request sends the whole conversation again, about 60,000 tokens late in a run, so this matches the limit of 100 requests.
