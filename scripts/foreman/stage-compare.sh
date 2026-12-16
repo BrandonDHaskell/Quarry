@@ -3,6 +3,10 @@
 # queue. Run as the maintainer.
 #
 #   scripts/foreman/stage-compare.sh NAME ROUNDS TASK_FOLDER...
+#   scripts/foreman/stage-compare.sh --without-only NAME ROUNDS TASK_FOLDER...
+#
+# The second form stages only the runs without the tool, to compare a new
+# release with an earlier comparison's runs (compare.py --earlier).
 #
 # In each round, every task runs once with the tool and once without. Which
 # goes first alternates, so nothing that changes during the night, such as the
@@ -15,8 +19,10 @@
 # in that order. A name can't be used twice.
 set -euo pipefail
 
-usage="usage: stage-compare.sh NAME ROUNDS TASK_FOLDER..."
+usage="usage: stage-compare.sh [--without-only] NAME ROUNDS TASK_FOLDER..."
 die() { echo "stage-compare.sh: $*" >&2; exit 1; }
+sides=2
+if [ "${1:-}" = --without-only ]; then sides=1; shift; fi
 name=${1:?$usage}
 rounds=${2:?$usage}
 shift 2
@@ -31,7 +37,7 @@ for old in "$queue/$name"-r*; do
   [ ! -e "$old" ] || die "$name is already staged; use a new name"
 done
 for task in "$@"; do
-  [ -f "$task/symbol.tar" ] || die "$task has no symbol.tar; make it with: quarry task index"
+  [ "$sides" = 1 ] || [ -f "$task/symbol.tar" ] || die "$task has no symbol.tar; make it with: quarry task index"
   [ ! -f "$task/replay.json" ] || die "$task is a replay, not a task for Qwen"
 done
 
@@ -42,7 +48,8 @@ for ((round = 1; round <= rounds; round++)); do
     # Alternates by round, and from task to task within one.
     order=(with without)
     if (((round + number) % 2)); then order=(without with); fi
-    for place in 0 1; do
+    if [ "$sides" = 1 ]; then order=(without); fi
+    for ((place = 0; place < sides; place++)); do
       side=${order[$place]}
       run=$(printf '%s-r%02d-t%d-%d-%s' "$name" "$round" "$number" "$((place + 1))" "$side")
       extra=()
@@ -51,4 +58,4 @@ for ((round = 1; round <= rounds; round++)); do
     done
   done
 done
-echo "staged $((rounds * $# * 2)) runs of $# task(s), named $name-r*"
+echo "staged $((rounds * $# * sides)) runs of $# task(s), named $name-r*"
