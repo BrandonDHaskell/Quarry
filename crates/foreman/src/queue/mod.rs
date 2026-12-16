@@ -765,6 +765,10 @@ impl<'a> Queue<'a> {
         if !task.sets_max_minutes {
             command.args(["--max-minutes", &self.o.max_minutes.to_string()]);
         }
+        // Left by `stage-task.sh --without-symbol`, to compare.
+        if dir.join("without-symbol").exists() {
+            command.arg("--without-symbol");
+        }
         if let Some(export) = &self.o.export {
             command.arg("--export").arg(export);
         }

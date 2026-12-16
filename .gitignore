@@ -29,3 +29,4 @@ docs/implementation/site/
 # Private Claude Code notes and settings for one machine
 CLAUDE.local.md
 .claude/settings.local.json
+__pycache__/

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::agent_loop::{Budget, Context, StopReason, ToolResult, Toolbox};
 use crate::edit;
 use crate::stuck::Stuck;
+use crate::symbol;
 use crate::tools::{self, SearchMode};
 use assay::claims::{Evidence, Tests};
 use assay::gaming::{self, Flag};
@@ -36,8 +37,8 @@ const TEST_OUTPUT_TAIL: usize = 8 * 1024;
 /// With more passing tests than this, only their number goes back.
 const MAX_NAMES_LISTED: usize = 40;
 
-pub fn definitions(tests: &task::Tests) -> Value {
-    let run_tests = match tests {
+pub fn definitions(task: &Task) -> Value {
+    let run_tests = match &task.tests {
         task::Tests::Ctest { .. } => {
             "Run the project's tests with CTest. Build first. Lists the tests that passed and failed, with the output of failures."
         }
@@ -45,7 +46,7 @@ pub fn definitions(tests: &task::Tests) -> Value {
             "Build and run the task's test programs. Lists the tests that failed, with their output, and how many passed."
         }
     };
-    json!([
+    let mut tools = json!([
         {"type": "function", "function": {
             "name": "view_file",
             "description": "Show a file's lines, numbered. Paths are relative to the project's top folder. A file over 400 lines or 32 KB needs a line range; one call shows at most 400 lines.",
@@ -97,7 +98,18 @@ pub fn definitions(tests: &task::Tests) -> Value {
                 "summary": {"type": "string"}
             }, "required": ["summary"]}
         }}
-    ])
+    ]);
+    if let (Some(s), Some(list)) = (&task.symbol, tools.as_array_mut()) {
+        // After `search`, the tool it's closest to.
+        list.insert(2, json!({"type": "function", "function": {
+            "name": "symbol",
+            "description": format!("Find where a function, class, variable or other C++ symbol is defined, declared and used, with file, line and code. It understands the code, so it tells apart symbols that share a name. It reads your latest edits. It covers {}; use `search` for the rest of the project.", symbol::covers(s)),
+            "parameters": {"type": "object", "properties": {
+                "name": {"type": "string", "description": "The exact name, such as `parse`, or `Reader::parse` to narrow it down"}
+            }, "required": ["name"]}
+        }}));
+    }
+    tools
 }
 
 #[derive(Deserialize)]
@@ -114,6 +126,12 @@ struct SearchArgs {
     mode: SearchMode,
     pattern: String,
     path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SymbolArgs {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -384,6 +402,26 @@ impl<'a> SandboxTools<'a> {
             .stderr(Stdio::piped());
         let output = tools::run_capped(command, &self.limits)?;
         tools::format_search(a.mode, &output, &self.limits)
+    }
+
+    fn symbol(&self, a: &SymbolArgs, cx: &mut Context) -> Result<String, String> {
+        let symbol = self
+            .task
+            .symbol
+            .as_ref()
+            .ok_or("this task has no `symbol` tool; use `search`")?;
+        let started = Instant::now();
+        let found = symbol::lookup(&self.sandbox, symbol, &a.name);
+        let seconds = started.elapsed().as_secs_f64();
+        let (text, fields) = match found {
+            Ok((text, n)) => (
+                Ok(text),
+                json!({"seconds": seconds, "symbols": n.symbols, "uses": n.uses}),
+            ),
+            Err(e) => (Err(e.clone()), json!({"seconds": seconds, "error": e})),
+        };
+        cx.event("symbol_lookup", fields)?;
+        text
     }
 
     fn edit_file(&mut self, a: &EditArgs, cx: &mut Context) -> Result<String, String> {
@@ -726,7 +764,7 @@ fn describe_outcome(o: &Outcome, seconds: u64) -> String {
 
 impl Toolbox for SandboxTools<'_> {
     fn definitions(&self) -> Value {
-        definitions(&self.task.tests)
+        definitions(self.task)
     }
 
     fn call(
@@ -740,6 +778,7 @@ impl Toolbox for SandboxTools<'_> {
         let result = match name {
             "view_file" => parse(name, arguments).and_then(|a| self.view_file(&a)),
             "search" => parse(name, arguments).and_then(|a| self.search(&a)),
+            "symbol" => parse(name, arguments).and_then(|a| self.symbol(&a, cx)),
             "edit_file" => match parse::<EditArgs>(name, arguments) {
                 Ok(a) => {
                     let result = self.edit_file(&a, cx);
@@ -790,6 +829,7 @@ impl Toolbox for SandboxTools<'_> {
             "view_file" | "edit_file" => field("path"),
             "search" => format!("{} {:?}", field("mode"), field("pattern")),
             "shell" => field("command"),
+            "symbol" => field("name"),
             _ => String::new(),
         }
     }

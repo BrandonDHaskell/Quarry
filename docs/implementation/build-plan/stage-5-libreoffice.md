@@ -69,9 +69,9 @@ Work in this order.
 
 **5. Add `symbol`**
 - [x] Generate the build information clangd needs for the task's module.
-- [ ] Add the tool, which finds where something is defined and used.
+- [x] Add the tool, which finds where something is defined and used.
 - [x] Measure its memory and startup time. Leave it out if it doesn't fit in the sandbox.
-- [ ] Try the spare bug with and without it, and compare.
+- [ ] Compare runs with and without it, on the spare bug and two more (see [Does `symbol` help?](#does-symbol-help)).
 
 **6. Run agents in parallel**
 - [ ] Work out how many LibreOffice agents fit in memory, and test that number.
@@ -125,6 +125,46 @@ Both as recommended, December 14, 2026.
 
 - **Where the first builds run:** in the sandbox under the maintainer's account, started by Claude, then copied to `quarry` once. Building as `quarry` instead avoids the copy, but each failed attempt would need the maintainer.
 - **Release or debug build:** release. A debug build also checks LibreOffice's internal assertions, but is larger and slower. Both bugs' tests should fail in a release build, which admission will confirm.
+
+## Does `symbol` help?
+
+Written on December 15, 2026, before any run with the tool, so the results can't shape the rules.
+
+**What is compared.** The same tasks, limits, model and build, with one difference: whether Qwen is offered `symbol`. Offering it adds the tool's description and one line to the task. Runs where Qwen has the tool but doesn't use it still count, because offering it is the choice being tested.
+
+**Tasks:** three bugs. The spare bug's fix is in one file, so `symbol` has little to add there, which makes it a check for harm. The other two, still to be admitted, should be fixes across two or three files of a large module, where finding the way matters.
+
+**Runs:** 10 rounds. Each round runs every task once with the tool and once without, and which goes first alternates (`stage-compare.sh`). That is 60 runs, one at a time. The number is fixed in advance: nobody stops early because the result looks good.
+
+**What is measured,** by `compare.py` from each run's report and log:
+
+| | Measures | Used for |
+|---|---|---|
+| Output | Share of runs that pass the final check with no cheating flags | The result, first |
+| Cost | Tokens | The result, if the pass rates don't differ clearly |
+| Also shown | Time, requests, tool calls and tokens before the first edit, searches, files viewed, lines changed, how often `symbol` was used or failed | Explaining the result |
+
+**The rules,** each on a 95% interval:
+- **Pass rate:** improved or degraded if the whole interval is on one side of zero. Otherwise there's no clear difference, and tokens decide.
+- **Tokens:** compared within each task, then averaged over the tasks.
+  - **No effect:** the whole interval is between 0.8 and 1.25 times the cost without the tool.
+  - **Improved or degraded:** the whole interval is below or above 1.
+  - **Can't tell:** anything else. This isn't the same as no effect.
+
+**What 60 runs can show.** In simulations where tokens vary as much as in the first bug's three attempts:
+
+| What `symbol` really does to tokens | Chance of the right answer |
+|---|---|
+| Halves them | nearly 100% |
+| Saves a third | about 85% |
+| Saves a fifth | about 35%; otherwise "can't tell" |
+| Nothing | about 10% chance of wrongly claiming an effect; otherwise almost always "can't tell" |
+
+So it will find a large effect, but can't prove a small one or that there is none.
+
+**Left-out runs.** A run that ends in a harness error says nothing about Qwen, so it's left out, listed by name and repeated. If such errors happen mostly on one side, the tool may be causing them, and that counts against it.
+
+**Before reading the result,** the maintainer reads some passing diffs from each side: the final check can pass a poor fix.
 
 ## Limits
 
@@ -280,3 +320,10 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
   - **For the tool:** clangd answers "nothing found" until its index is loaded, so the tool must wait for that. Functions that share a name need an answer each.
   - **Not covered:** uses in other modules, which the text search still finds.
 - **Token limit for the spare bug, December 15, 2026:** 6,000,000, agreed by the maintainer. Every request sends the whole conversation again, about 60,000 tokens late in a run, so this matches the limit of 100 requests.
+- **`symbol`, December 15, 2026:**
+  - It takes a name and gives each matching symbol's definition, other declarations and uses, with the code. The harness speaks to clangd itself and treats its answers as untrusted: capped in size and time, and only places inside the source are shown.
+  - **clangd starts afresh for each question** instead of running throughout, since it loads its index so fast. Nothing is left running beside the agent's commands, and it always reads the latest edits. It ignores clangd settings files in the source, which the agent can write.
+  - **The index is sent into the container,** not mounted: the container's user can't read the task's folder. The agent could spoil its copy, which would only spoil its own answers.
+  - `quarry task index` makes it for a task that's already admitted, so admission doesn't have to be repeated. It only handles gbuild so far.
+  - **Measured through the harness:** 2 to 3 s a question for `svl`. For Writer's module, `sw`, with 1,241 files, 3 to 7 s a question, a 73 MB index made in under 4.5 minutes, and 4.6 GB at most for the container while making it. That's over the 5 s set beforehand for later answers, and the 4 GB, which were set with `svl` in mind. It's accepted because the container has 16 GB and a build takes longer than a question.
+  - Both known answers now ask `symbol` one question, so it's tried as `quarry` before Qwen gets it.

@@ -19,7 +19,7 @@ use mason::agent_loop::{Budget, StopReason};
 use pit::Podman;
 use task::Task;
 
-use crate::{Outcome, Settings, admit, fix, recheck, run};
+use crate::{Outcome, Settings, admit, fix, index, recheck, run};
 use testkit::{FakeServer, Scratch, Scripted, call, end};
 
 const CLAMP_CPP: &str = "#include \"clamp.hpp\"\n\nint clamp_percent(int v) {\n    if (v > 100) return 100;\n    return v;\n}\n";
@@ -1112,13 +1112,35 @@ fn behaviour_tests_that_dont_build_leave_the_verdict_alone() {
 const GBUILD_IMAGE: &str = "localhost/quarry-libreoffice:1";
 
 const GBUILD_MAKEFILE: &str = "\
-.PHONY: CppunitTest_clamp_test
+.PHONY: CppunitTest_clamp_test gbuildtojson
+gbuildtojson:
 LOG = workdir/CppunitTest/clamp_test.test.log
 CppunitTest_clamp_test: workdir/clamp_test
 \t@mkdir -p workdir/CppunitTest
 \t@./workdir/clamp_test > $(LOG) 2>&1 || { cat $(LOG); exit 1; }
 workdir/clamp_test: qa/clamp_test.cpp src/clamp.cpp src/clamp.hpp
 \tg++ -std=c++20 -Isrc -o $@ qa/clamp_test.cpp src/clamp.cpp
+";
+
+/// Two classes with a function of the same name, for `symbol`.
+const SHAPES_CPP: &str = "\
+#include \"clamp.hpp\"
+
+struct Square { int side; int area() const; };
+struct Circle { int radius; int area() const; };
+int Square::area() const { return side * side; }
+int Circle::area() const { return 3 * radius * radius; }
+int both(Square s, Circle c) { return s.area() + c.area(); }
+int twice(Square s) { return clamp_percent(2 * s.area()); }
+";
+
+/// Stands in for LibreOffice's script that writes `compile_commands.json`.
+const GBUILD_TO_IDE: &str = "\
+import json, os
+w = os.environ['WORKDIR'] and os.environ['SRCDIR']
+names = ['src/clamp.cpp', 'src/shapes.cpp', 'qa/clamp_test.cpp']
+json.dump([{'directory': w, 'file': w + '/' + n, 'command': 'g++ -std=c++20 -I/w/src -c ' + w + '/' + n}
+           for n in names], open(w + '/compile_commands.json', 'w'))
 ";
 
 /// The test program, with or without the hidden test.
@@ -1181,6 +1203,8 @@ fn setup_gbuild(script: Vec<Scripted>) -> Option<Setup> {
         ("Makefile", GBUILD_MAKEFILE),
         ("src/clamp.hpp", SOURCE[1].1),
         ("src/clamp.cpp", CLAMP_CPP),
+        ("src/shapes.cpp", SHAPES_CPP),
+        ("bin/gbuild-to-ide", GBUILD_TO_IDE),
         ("qa/clamp_test.cpp", visible.as_str()),
         ("workdir/CppunitTest/clamp_test.test.log", stale),
     ];
@@ -1480,4 +1504,127 @@ fn admits_a_fair_cmake_fix() {
     };
     assert_eq!(record["hidden_tests"], json!(["negative"]));
     assert_eq!(record["expected_tests"], 1);
+}
+
+/// Makes the index for the gbuild stand-in and gives its task `symbol`.
+fn index_gbuild(s: &mut Setup, module: &str) -> Result<PathBuf, String> {
+    let folder = s.scratch.path().join("indexed");
+    let file = json!({
+        "id": "clamp",
+        "source": "/where/it/will/run",
+        "image": GBUILD_IMAGE,
+        "statement": "clamp_percent should clamp values below 0 to 0.",
+        "build_system": "gbuild",
+        "build": [["make", "workdir/clamp_test"]],
+        "test_programs": ["clamp_test"],
+        "expected_tests": ["ClampTest::testHigh"],
+        "hidden": {"dir": "@TASK_DIR@/hidden", "install_at": "qa", "tests": ["ClampTest::testNegative"]},
+        "sandbox": {"memory_gb": 1, "cpus": 2},
+    });
+    s.scratch.write("indexed/task.json", file.to_string());
+    let settings = index::Settings {
+        folder: folder.clone(),
+        module: module.to_owned(),
+        source: s.settings.task.source.clone(),
+        slot: s.settings.slot.clone(),
+        log_dir: s.scratch.path().join("out"),
+        require_snapshot: false,
+    };
+    let made = index::run(&settings, &mut Vec::new())?;
+    assert_eq!(made.files, 2);
+    let text = fs::read_to_string(folder.join("task.json")).unwrap();
+    let after: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(after["hidden"], file["hidden"]);
+    assert_eq!(after["symbol"]["index"], "@TASK_DIR@/symbol.tar");
+    let staged = text.replace("@TASK_DIR@", &folder.to_string_lossy());
+    let staged: Value = serde_json::from_str(&staged).unwrap();
+    s.settings.task.symbol = Some(serde_json::from_value(staged["symbol"].clone()).unwrap());
+    Ok(folder)
+}
+
+#[test]
+fn symbol_tells_names_apart_and_follows_edits() {
+    let ask = |name: &str| turn(&[("symbol", json!({"name": name}))]);
+    let shell = |command: &str| turn(&[("shell", json!({"command": command}))]);
+    let Some(mut s) = setup_gbuild(vec![
+        ask("Square::area"),
+        ask("area"),
+        shell("cat /proc/[0-9]*/comm | grep -c clangd; printf 'If: [' > .clangd"),
+        turn(&[edit(
+            "src/shapes.cpp",
+            "int twice(Square s)",
+            "int thrice(Square s) { return 3 * s.area(); }\nint twice(Square s)",
+        )]),
+        ask("Square::area"),
+        ask("thrice"),
+        // The agent can spoil its copy of the index, but gets a new one.
+        shell("rm -rf ~/.symbol"),
+        ask("nothing_like_this"),
+        ask("a\nb"),
+        turn(&[fix("0")]),
+        turn(&[finish()]),
+    ]) else {
+        return;
+    };
+    index_gbuild(&mut s, "src").unwrap();
+    let r = go(&s);
+    let seen = tool_results(&s);
+    let square = "Square::area (method)\n  defined  src/shapes.cpp:5: int Square::area() const { return side * side; }\n  declared src/shapes.cpp:3: struct Square { int side; int area() const; };\n";
+    assert!(seen[0].starts_with(square), "{}", seen[0]);
+    assert!(
+        seen[0].contains("  2 use(s)\n    src/shapes.cpp:7: int both")
+            && !seen[0].contains("Circle::"),
+        "{}",
+        seen[0]
+    );
+    assert!(
+        seen[1].contains("Square::area (method)") && seen[1].contains("Circle::area (method)"),
+        "{}",
+        seen[1]
+    );
+    // Nothing of clangd is left, and no command is blamed for it.
+    assert!(
+        seen[2].contains("output:\n0\n") && !seen[2].contains("left running"),
+        "{}",
+        seen[2]
+    );
+    assert!(
+        seen[4].contains("  3 use(s)\n") && seen[4].contains("src/shapes.cpp:8: int thrice"),
+        "{}",
+        seen[4]
+    );
+    assert!(seen[5].starts_with("thrice (function)\n"), "{}", seen[5]);
+    assert!(
+        seen[7].starts_with("No symbol named nothing_like_this in the source in `src/`"),
+        "{}",
+        seen[7]
+    );
+    assert!(seen[8].starts_with("error: give one name"), "{}", seen[8]);
+    assert_eq!(count(&r.events, "symbol_lookup"), 6);
+    assert_eq!(r.report["symbol_tool"], true);
+    assert_eq!(r.outcome.verdict, Verdict::VerifiedSuccess, "{}", r.report);
+    let sent = serde_json::to_string(&s.server.requests()).unwrap();
+    assert!(!sent.contains("testNegative"), "{sent}");
+}
+
+#[test]
+fn without_an_index_there_is_no_symbol_tool() {
+    let Some(mut s) = setup_gbuild(vec![
+        turn(&[("symbol", json!({"name": "area"}))]),
+        turn(&[finish()]),
+    ]) else {
+        return;
+    };
+    let why = index_gbuild(&mut s, "elsewhere").unwrap_err();
+    assert!(why.contains("no source in elsewhere/"), "{why}");
+    let left = fs::read_dir(s.scratch.path().join("indexed"))
+        .unwrap()
+        .count();
+    assert_eq!(left, 1, "a failed index left files");
+    let r = go(&s);
+    assert_eq!(r.report["symbol_tool"], false);
+    let requests = s.server.requests();
+    let offered = serde_json::to_string(&requests[0]).unwrap();
+    assert!(!offered.contains("symbol"), "{offered}");
+    assert!(tool_results(&s)[0].contains("no `symbol` tool"));
 }
