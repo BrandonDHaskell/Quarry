@@ -198,6 +198,28 @@ Written on December 16, 2026, before any run with them.
 
 **Weaker than the last comparison:** the two sets ran on different nights, and several things changed at once. So it can show whether the changes help together, but not which one did.
 
+## How many agents at once?
+
+Written on December 16, 2026, before any run with more than one LibreOffice agent.
+
+**What the last 90 runs say,** all with one agent:
+- **Memory is the main limit.** With Qwen loaded, 47 GiB is free. With one agent it fell by about 9 GiB at most, even while much of LibreOffice was rebuilt.
+- **Processor:** an agent may use 8 of the 32 threads, and the model server has 8 of its own. That leaves room for three agents.
+- **Qwen:** it was writing for 57% of a typical run, and one agent used at most 21% of the model server's cache.
+
+**Two and three agents are compared, with 12 GB each.** The queue starts an agent only when its whole memory limit fits, with 8 GB to spare. At the 16 GB used so far, that allows two agents. At 12 GB it allows three. Four would need a limit below what one agent has already used.
+
+**The test:**
+1. With the desktop up, a new release, the checklist, then three known answers replayed at once: two right and one wrong.
+2. With Qwen, 12 runs with two agents, then the same 12 with three: the three bugs of the last comparison, four runs each.
+
+**The rules:**
+- **It must be safe:** the known answers come out right, at least 8 GiB stays free, no agent runs out of memory or disk, and the model server never pushes a conversation out of its cache. If three agents break any of these, two is the number.
+- **It must be worth it:** three becomes the default only if its 12 runs take at least 20% less time in total. Time when nothing was running doesn't count.
+- **Passes are a check for harm only.** Twelve runs are too few to compare. A clear drop on the two bugs Qwen usually fixes is looked into before deciding.
+
+**Weak spot:** runs have taken from 3 to 45 minutes, so one slow run can skew the time. If the result is near 20%, that is said, and no winner is picked from it.
+
 ## Limits
 
 Start with these for the test builds, then replace them with measured values. An agent's limit is the measured need plus half again.
