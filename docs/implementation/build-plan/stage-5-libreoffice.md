@@ -76,7 +76,7 @@ Work in this order.
 **Improvements from the 60 runs** (see [Do the improvements help?](#do-the-improvements-help))
 - [x] Raise the limits, warn Qwen when one is near, and tell it to finish once the tests pass.
 - [x] Fix the cheating scan's two kinds of false alarm.
-- [ ] Run the same three bugs again, and compare.
+- [x] Run the same three bugs again, and compare.
 
 **6. Run agents in parallel**
 - [ ] Work out how many LibreOffice agents fit in memory, and test that number.
@@ -386,3 +386,22 @@ Nothing is sent to the LibreOffice project, in this stage or as a result of it. 
 - **The cheating scan's false alarms, December 16, 2026.** Rescanning all 146 diffs kept from earlier runs changed only four results, all from the 60 runs. The known cheating diffs are still caught, and LibreOffice's fix for the rejected Writer bug is no longer flagged.
   - Two of the four are still flagged, for new C++ test programs. C++ stays fully checked, because a new file can end up in the build without anything naming it. Both runs failed anyway. Qwen is now told to keep such files in `/tmp`.
   - The scan of each edit during a run, which only goes in the log, can't see the code around a deletion and keeps the old rule.
+- **Do the improvements help? Yes, with finishing but not with fixing. December 16, 2026,** release `stage5-finish-2`, all 30 runs, none left out:
+
+  | | Now | Before |
+  |---|---|---|
+  | Passed | 19 of 30 | 19 of 30 |
+  | Ended with `finish` | 27 of 30 | 9 of 30 |
+  | Flagged as cheating | 0 | 3 |
+  | Median time | 7.7 min | 5.9 min |
+  | Median lines changed | 14.5 | 25 |
+
+  - **Result by the rules:** passes +0% (95% interval -23% to +23%), no clear difference. Finishing +60% (+36% to +75%), improved, which decides.
+  - **By bug:** negative fractions 10 of 10, icon sets 9 of 10, undo of pasted pictures 0 of 10.
+  - **Undo of pasted pictures** failed the same way in nine runs: Redo doesn't bring the picture back. One gave up without a change. The hidden test pastes a picture the HTML links to. The two tests of Qwen's that were read used one stored in the HTML, which its fix very likely handles. Eight of the ten ended with Qwen saying it was fixed, so its own word isn't enough.
+  - The runs were paused twice, which repeated the interrupted run each time.
+- **Found in those runs, and fixed the same day:**
+  - **The last reply was counted twice** when estimating the next request, so one run was stopped for a full context before it was full. Counted once, the estimate is typically 25 tokens off instead of 388.
+  - **The warning ignored how fast a conversation grows.** It told that run it had 72 requests left. It now goes by the growth so far, and by how long a reply can be.
+  - **Badly formed calls:** 48 in the last 90 runs, nearly all for `build` and `run_tests`, which take no arguments. Qwen leaves out the opening tag, so the server passes the call on as text. One run gave up after three in a row. The reminder now says what was wrong.
+- **Two runs of about 40 minutes** rebuilt much of LibreOffice, because Qwen damaged the finished build in its own copy. One deleted `workdir/UnpackedTarball` while cleaning up. The other ran `make -n`, which isn't a dry run in LibreOffice: it ran part of OpenSSL's build, and the next build failed. Tasks that use gbuild now say to leave the finished build alone. The final check uses a fresh copy, so no verdict was affected.
