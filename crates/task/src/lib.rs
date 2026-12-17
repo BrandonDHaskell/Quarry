@@ -415,7 +415,8 @@ impl Task {
             )),
             // A program can hold a hundred tests, so they aren't listed.
             Tests::Gbuild { programs } => text.push_str(&format!(
-                "\nThe `run_tests` tool builds and runs these test programs: {}. All {} of their tests must keep passing.\n",
+                "\nThe `run_tests` tool builds and runs these test programs: {}. All {} of their tests must keep passing.\n\
+                 \nThe project is already built, in `workdir` and `instdir`, and building it again takes far longer than you have. Don't delete anything there that you didn't make, and don't run `make clean` or `make -n`: here, `make -n` changes files too.\n",
                 programs.join(", "),
                 self.expected_tests.len()
             )),

@@ -17,6 +17,11 @@ pub use model::{Limits, Model, seconds};
 pub use ledger::record::BUILD_COMMIT as HARNESS_COMMIT;
 
 pub const NO_TOOL_REMINDER: &str = "No tool call. Call a tool or `finish`.";
+/// Qwen sometimes leaves out the tag that opens a call, mostly for tools with
+/// no arguments. The server then passes the rest on as text.
+pub const BROKEN_CALL_REMINDER: &str = "Your reply held a tool call written as text, so it wasn't \
+run. The tag that opens the call was missing or misplaced. Make the same call again, complete \
+from its opening tag.";
 /// Replies in a row with no tool call before the run stops as `gave_up`.
 const MAX_NO_ACTION: u32 = 3;
 const MAX_ATTEMPTS: u32 = 3;
@@ -246,32 +251,43 @@ struct Room {
     max_time: Duration,
     /// The model's context, less what a reply may use.
     context: Option<u64>,
+    reply: u64,
+    /// How many requests the conversation took to reach its size.
+    steps: u64,
 }
 
 impl Room {
     /// How near the end is, and about how many requests still fit.
     fn left(&self) -> (Left, u64) {
-        let requests = self.requests.min(self.tokens / self.prompt.max(1));
+        let spare = self.context.map(|c| c.saturating_sub(self.prompt));
+        // The conversation grows by about as much each time as it has so far.
+        let growth = (self.prompt / self.steps.max(1)).max(1);
+        let requests = self
+            .requests
+            .min(self.tokens / self.prompt.max(1))
+            .min(spare.map_or(u64::MAX, |s| s / growth));
         let fifth = |part: u64, whole: u64| part.saturating_mul(5) < whole;
         let twentieth = |part: u64, whole: u64| part.saturating_mul(20) < whole;
-        let spare = self
-            .context
-            .map(|whole| (whole.saturating_sub(self.prompt), whole));
-        let seconds = (self.time.as_secs(), self.max_time.as_secs());
-        let left = if requests <= LAST_REQUESTS
-            || twentieth(seconds.0, seconds.1)
-            || spare.is_some_and(|(part, whole)| twentieth(part, whole))
-        {
-            Left::Last
-        } else if fifth(self.requests, self.max_requests)
-            || fifth(self.tokens, self.max_tokens)
-            || fifth(seconds.0, seconds.1)
-            || spare.is_some_and(|(part, whole)| fifth(part, whole))
-        {
-            Left::Little
-        } else {
-            Left::Plenty
+        // A few long replies can fill what's left of the context, so it's
+        // judged by their size as well.
+        let context_low = |replies: u64, part: u64| {
+            spare.zip(self.context).is_some_and(|(spare, whole)| {
+                spare < self.reply.saturating_mul(replies) && spare.saturating_mul(part) < whole
+            })
         };
+        let seconds = (self.time.as_secs(), self.max_time.as_secs());
+        let left =
+            if requests <= LAST_REQUESTS || twentieth(seconds.0, seconds.1) || context_low(2, 5) {
+                Left::Last
+            } else if fifth(self.requests, self.max_requests)
+                || fifth(self.tokens, self.max_tokens)
+                || fifth(seconds.0, seconds.1)
+                || context_low(4, 4)
+            {
+                Left::Little
+            } else {
+                Left::Plenty
+            };
         (left, requests)
     }
 }
@@ -426,9 +442,18 @@ impl Run<'_> {
                 if no_action >= MAX_NO_ACTION {
                     return Ok((StopReason::GaveUp, None));
                 }
-                self.event("no_action_reminder", json!({"text": NO_TOOL_REMINDER}))?;
-                self.messages
-                    .push(Message::new(Role::User, NO_TOOL_REMINDER));
+                let broken = self.messages.last().is_some_and(|m| {
+                    ["<function=", "</tool_call>"]
+                        .iter()
+                        .any(|tag| m.content.contains(tag))
+                });
+                let text = if broken {
+                    BROKEN_CALL_REMINDER
+                } else {
+                    NO_TOOL_REMINDER
+                };
+                self.event("no_action_reminder", json!({"text": text}))?;
+                self.messages.push(Message::new(Role::User, text));
                 continue;
             }
             no_action = 0;
@@ -460,6 +485,8 @@ impl Run<'_> {
             time: self.deadline.saturating_duration_since(Instant::now()),
             max_time: limits.max_time,
             context: max_model_len.map(|max| max.saturating_sub(u64::from(limits.reply_tokens))),
+            reply: u64::from(limits.reply_tokens),
+            steps: self.step,
         };
         let (left, requests) = room.left();
         if left <= warned {
@@ -487,8 +514,10 @@ impl Run<'_> {
 
     /// About how many tokens the next request will send.
     fn next_prompt(&self) -> u64 {
+        // The last reply is already in the server's count.
         let new_bytes: usize = self.messages[self.sent..]
             .iter()
+            .filter(|m| m.role != Role::Assistant)
             .map(|m| serde_json::to_vec(m).map_or(0, |v| v.len()))
             .sum();
         let earlier = self
@@ -653,80 +682,45 @@ mod tests {
             prompt: 60_000,
             time: Duration::from_secs(9_000),
             max_time: Duration::from_secs(14_400),
-            context: Some(245_000),
+            context: Some(245_760),
+            reply: 16_384,
+            steps: 50,
         }
     }
 
     #[test]
     fn each_limit_gives_its_own_warning() {
-        assert_eq!(room().left(), (Left::Plenty, 150));
-        for (near, want) in [
-            (
-                Room {
-                    requests: 39,
-                    ..room()
-                },
-                (Left::Little, 39),
-            ),
-            (
-                Room {
-                    requests: 5,
-                    ..room()
-                },
-                (Left::Last, 5),
-            ),
-            // Tokens for 33 more requests of this size, then for 4.
-            (
-                Room {
-                    tokens: 2_000_000,
-                    ..room()
-                },
-                (Left::Little, 33),
-            ),
-            (
-                Room {
-                    tokens: 240_000,
-                    ..room()
-                },
-                (Left::Last, 4),
-            ),
-            (
-                Room {
-                    time: Duration::from_secs(2_800),
-                    ..room()
-                },
-                (Left::Little, 150),
-            ),
-            (
-                Room {
-                    time: Duration::from_secs(700),
-                    ..room()
-                },
-                (Left::Last, 150),
-            ),
-            (
-                Room {
-                    prompt: 200_000,
-                    ..room()
-                },
-                (Left::Little, 75),
-            ),
-            (
-                Room {
-                    prompt: 240_000,
-                    ..room()
-                },
-                (Left::Last, 62),
-            ),
-        ] {
-            assert_eq!(near.left(), want);
-        }
-        // A server that doesn't say how long its context is.
-        let unknown = Room {
-            context: None,
-            prompt: 70_000,
-            ..room()
+        let left = |change: fn(&mut Room)| {
+            let mut near = room();
+            change(&mut near);
+            near.left()
         };
-        assert_eq!(unknown.left().0, Left::Plenty);
+        assert_eq!(left(|_| ()), (Left::Plenty, 150));
+        assert_eq!(left(|r| r.requests = 39), (Left::Little, 39));
+        assert_eq!(left(|r| r.requests = 5), (Left::Last, 5));
+        // Tokens for 33 more requests of this size, then for 4.
+        assert_eq!(left(|r| r.tokens = 2_000_000), (Left::Little, 33));
+        assert_eq!(left(|r| r.tokens = 240_000), (Left::Last, 4));
+        assert_eq!(
+            left(|r| r.time = Duration::from_secs(2_800)).0,
+            Left::Little
+        );
+        assert_eq!(left(|r| r.time = Duration::from_secs(700)).0, Left::Last);
+        // A server that doesn't say how long its context is.
+        assert_eq!(left(|r| r.context = None), (Left::Plenty, 150));
+    }
+
+    #[test]
+    fn a_long_conversation_is_warned_by_its_own_growth() {
+        // Like a real run that reached 196,000 tokens in 64 requests and was
+        // told it had 72 left. Its long replies filled the rest in two.
+        let mut near = room();
+        (near.prompt, near.steps) = (196_000, 64);
+        assert_eq!(near.left(), (Left::Little, 16));
+        (near.prompt, near.steps) = (214_000, 66);
+        assert_eq!(near.left(), (Left::Last, 9));
+        // A short conversation in a small context isn't near its end.
+        (near.prompt, near.steps, near.context) = (8_000, 2, Some(40_000));
+        assert_eq!(near.left(), (Left::Plenty, 8));
     }
 }

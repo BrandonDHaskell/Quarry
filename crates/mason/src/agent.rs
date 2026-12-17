@@ -241,7 +241,7 @@ fn default_seed() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent_loop::{Budget, NO_TOOL_REMINDER};
+    use crate::agent_loop::{BROKEN_CALL_REMINDER, Budget, NO_TOOL_REMINDER};
     use testkit::{FakeServer, Scratch, Scripted, call, content, end, ripgrep};
 
     struct Setup {
@@ -421,6 +421,38 @@ mod tests {
             last.as_array().unwrap().last().unwrap()["content"],
             NO_TOOL_REMINDER
         );
+    }
+
+    #[test]
+    fn a_call_written_as_text_gets_its_own_reminder() {
+        // As Qwen writes it, without the opening tag.
+        let broken = "\n<function=build>\n</function>\n</function>\n</tool_call>";
+        let s = setup(
+            vec![reply([content(broken)], "stop"), finish("ok")],
+            100_000,
+        );
+        let (outcome, _, _) = go(&s);
+        assert_eq!(outcome.stop, StopReason::Finished);
+        let sent = s.server.requests()[1]["messages"].clone();
+        assert_eq!(
+            sent.as_array().unwrap().last().unwrap()["content"],
+            BROKEN_CALL_REMINDER
+        );
+    }
+
+    #[test]
+    fn the_last_reply_is_counted_once() {
+        // 20,000 tokens of reasoning, which the server has counted. Counted
+        // again, the next request wouldn't seem to fit in 66,384.
+        let long = json!({"choices": [{"delta": {"reasoning": "x".repeat(90_000)}}]});
+        let mut chunks = vec![
+            long,
+            call(0, "search", &json!({"mode": "files", "pattern": "*"})),
+        ];
+        chunks.extend(end("tool_calls", 5_000, 20_000));
+        let s = setup(vec![Scripted::Stream(chunks), finish("ok")], 66_384);
+        let (outcome, _, _) = go(&s);
+        assert_eq!(outcome.stop, StopReason::Finished);
     }
 
     #[test]
