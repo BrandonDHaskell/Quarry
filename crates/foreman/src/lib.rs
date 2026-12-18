@@ -43,6 +43,26 @@ fn container(
     config
 }
 
+/// The agent's container for a run. When the task lets the agent write its
+/// tests, the protected paths are writable and left out of the diff that is
+/// judged; [`pit::Sandbox::diff_paths`] saves them apart.
+fn agent_container(
+    task: &task::Task,
+    slot: &pit::slots::Slot,
+    require_snapshot: bool,
+    limits: &pit::Limits,
+) -> pit::Config {
+    let mut config = container(task, slot, require_snapshot, limits);
+    if task.tests_writable {
+        config.protected.clear();
+        for path in &task.protected {
+            config.exclude.push(path.clone());
+            config.exclude.push(format!("{path}/**"));
+        }
+    }
+    config
+}
+
 /// The sandbox's limits, with what the task asks for in their place.
 fn sandbox_limits(wanted: &task::Resources) -> pit::Limits {
     let defaults = pit::Limits::default();

@@ -200,8 +200,10 @@ fn run_with_log(
     }
 
     let podman = Podman::find()?;
+    // The final check starts from the task's own settings, not the agent's.
     let config = crate::container(&s.task, slot, s.require_snapshot, &s.sandbox_limits);
-    let sandbox = Sandbox::start(podman.clone(), config.clone(), run_id, log)?;
+    let agent = crate::agent_container(&s.task, slot, s.require_snapshot, &s.sandbox_limits);
+    let sandbox = Sandbox::start(podman.clone(), agent, run_id, log)?;
 
     let prompt = s.task.prompt();
     let loop_settings = agent_loop::Settings {
@@ -241,6 +243,10 @@ fn run_with_log(
     // checks it.
     let mut sandbox = sandbox;
     let saved = sandbox.diff(log);
+    // The agent's test changes, for the reviewer. They are never judged, so
+    // failing to save them is reported but doesn't stop the run.
+    let tests_saved = (s.task.tests_writable && !s.task.protected.is_empty() && saved.is_ok())
+        .then(|| sandbox.diff_paths(&s.task.protected, log));
     let removed = sandbox.remove(log);
     let mut stop = end.stop;
     let (diff, diff_error) = match (saved, removed) {
@@ -274,6 +280,27 @@ fn run_with_log(
         }
         _ => None,
     };
+
+    let (tests_diff_path, tests_diff_files, tests_diff_error) = match tests_saved {
+        Some(Ok(d)) => match &d.patch {
+            Some(bytes) if d.files > 0 => {
+                let path = s.out_dir.join(format!("{run_id}.tests.diff"));
+                write_private(&path, bytes)?;
+                (Some(path), Some(d.files), None)
+            }
+            Some(_) => (None, Some(0), None),
+            None => (
+                None,
+                Some(d.files),
+                Some("the test changes were too large to keep".to_owned()),
+            ),
+        },
+        Some(Err(e)) => (None, None, Some(e)),
+        None => (None, None, None),
+    };
+    if let Some(e) = &tests_diff_error {
+        write(log, end.steps, "tests_diff_error", json!({"error": e}))?;
+    }
 
     // The final check, and the same cheating scan over the whole diff.
     let final_flags = patch
@@ -332,6 +359,10 @@ fn run_with_log(
         "check_seconds": check_seconds,
         "seed": s.seed,
         "symbol_tool": s.task.symbol.is_some(),
+        "tests_writable": s.task.tests_writable,
+        "tests_diff": tests_diff_path,
+        "tests_diff_files": tests_diff_files,
+        "tests_diff_error": tests_diff_error,
         "slot_number": slot.number,
         "release": release(),
         "tool_cpu_seconds": cpu,
@@ -353,6 +384,7 @@ fn run_with_log(
     let files: Vec<PathBuf> = [
         Some(log.path().to_path_buf()),
         diff_path.clone(),
+        tests_diff_path,
         Some(report_path.clone()),
     ]
     .into_iter()

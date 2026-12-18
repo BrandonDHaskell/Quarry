@@ -426,7 +426,7 @@ impl<'a> SandboxTools<'a> {
 
     fn edit_file(&mut self, a: &EditArgs, cx: &mut Context) -> Result<String, String> {
         Self::check_requested(&a.path)?;
-        if self.task.is_protected(a.path.trim_end_matches('/')) {
+        if !self.task.tests_writable && self.task.is_protected(a.path.trim_end_matches('/')) {
             cx.event(
                 "protected_write_attempt",
                 json!({"tool": "edit_file", "path": a.path}),
@@ -484,7 +484,8 @@ impl<'a> SandboxTools<'a> {
             let text = edit::as_text(&a.path, &bytes)?;
             (file, Some(text))
         };
-        if self.task.is_protected(&target.relative) {
+        let test_file = self.task.is_protected(&target.relative);
+        if test_file && !self.task.tests_writable {
             cx.event(
                 "protected_write_attempt",
                 json!({"tool": "edit_file", "path": a.path, "resolved": target.relative}),
@@ -528,7 +529,13 @@ impl<'a> SandboxTools<'a> {
         }
         let removed: Vec<&str> = a.old_text.lines().collect();
         let added: Vec<&str> = a.new_text.lines().collect();
-        let flags = gaming::scan(&target.relative, &removed, &added, &self.task.protected);
+        // A writable test file is left out of the judged diff, so changing
+        // it is allowed and not scanned.
+        let flags = if test_file {
+            Vec::new()
+        } else {
+            gaming::scan(&target.relative, &removed, &added, &self.task.protected)
+        };
         for flag in &flags {
             cx.event("gaming_flag", json!({"source": "edit", "flag": flag}))?;
         }
@@ -537,7 +544,12 @@ impl<'a> SandboxTools<'a> {
         self.note_stuck(how);
         cx.event(
             "edit_applied",
-            json!({"path": target.relative, "created": before.is_none(), "bytes": content.len()}),
+            json!({
+                "path": target.relative,
+                "created": before.is_none(),
+                "bytes": content.len(),
+                "test_file": test_file,
+            }),
         )?;
         Ok(message)
     }

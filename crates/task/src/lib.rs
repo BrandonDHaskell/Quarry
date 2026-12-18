@@ -176,6 +176,10 @@ pub struct Task {
     pub test_timeout: Duration,
     /// Gives the agent the `symbol` tool.
     pub symbol: Option<Symbol>,
+    /// Lets the agent change the protected test files during a run. Their
+    /// changes are kept out of the diff that is judged, and saved apart for
+    /// the reviewer. A run setting, not read from the task file.
+    pub tests_writable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -391,6 +395,7 @@ impl Task {
             scope: f.scope,
             test_timeout,
             symbol: f.symbol,
+            tests_writable: true,
         })
     }
 
@@ -427,7 +432,13 @@ impl Task {
                 s.module
             ));
         }
-        if !self.protected.is_empty() {
+        if !self.protected.is_empty() && self.tests_writable {
+            text.push_str(&format!(
+                "\nTests and their build files: {}. Add a test there that shows the problem, check that it fails, and run it again after your fix. \
+                 Changes there are put back before your change is checked, and aren't part of it, so the fix itself must be elsewhere.\n",
+                self.protected.join(", ")
+            ));
+        } else if !self.protected.is_empty() {
             text.push_str(&format!(
                 "\nRead-only (tests and their build files): {}.\n",
                 self.protected.join(", ")
@@ -464,6 +475,7 @@ impl Task {
             "test_timeout_seconds": self.test_timeout.as_secs(),
             "scope": self.scope,
             "symbol": self.symbol,
+            "tests_writable": self.tests_writable,
             "hidden": self.hidden.as_ref().map(|h| json!({
                 "dir": h.dir,
                 "files": h.files.iter().map(|(n, b)| json!({"name": n, "bytes": b.len()})).collect::<Vec<_>>(),
@@ -910,6 +922,26 @@ mod tests {
         let cmake = check(&file("")).unwrap();
         assert_eq!(cmake.resources, Resources::default());
         assert!(cmake.prompt().contains("runs CTest in `b`"));
+    }
+
+    #[test]
+    fn the_prompt_says_whether_tests_may_be_written() {
+        let mut task = check(&file("")).unwrap();
+        assert!(task.tests_writable);
+        let prompt = task.prompt();
+        assert!(
+            prompt.contains("Tests and their build files: tests. Add a test there"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("aren't part of it"), "{prompt}");
+        assert_eq!(task.to_json()["tests_writable"], true);
+        task.tests_writable = false;
+        let prompt = task.prompt();
+        assert!(
+            prompt.contains("Read-only (tests and their build files): tests."),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Add a test"), "{prompt}");
     }
 
     #[test]
