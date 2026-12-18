@@ -2,7 +2,7 @@
 
 **Goal:** run a fair, repeatable experiment that shows which harness choices help Qwen.
 
-**Status:** Not started
+**Status:** Not started. The fixes from Stage 5 come first; their plan awaits the maintainer's approval.
 
 **Needs:** Stage 5 finished.
 
@@ -35,6 +35,37 @@ Running only eight hours a night takes three times as long. The desktop, and cha
 ## Parts
 
 Each part gets its own document when its work begins.
+
+### Before 6A: fixes from Stage 5
+
+Two harness faults found in Stage 5's last runs (see [its result](stage-5-libreoffice.md#how-many-agents-at-once)). Fix them first, so the experiment doesn't measure them. Proposed December 17, 2026.
+
+**1. Let Qwen write tests that aren't part of its change**
+- **The fault:** test files are read-only, so in a project like LibreOffice Qwen can't reproduce a bug that needs a test program. It ran unrelated tests instead, and claimed success. All 8 pasted-picture runs failed at the step it never tested.
+- **The change:**
+  - Test files become writable during a run, through `edit_file` and `shell`.
+  - Before the diff is made, every test file is put back as it was. Qwen's test changes are saved beside the run as `RUN.tests.diff`, for the reviewer.
+  - Judging doesn't change: the code diff, the visible tests as they were and the hidden tests, in a fresh container. A changed test can't help a run pass.
+  - The cheating scan still checks the code diff for code that acts differently under test.
+  - The prompt says to write a test that shows the problem, and that it won't be part of the change.
+- **Where it touches the experiment:** "writing a test" is one of its five steps. After this change, the base harness *allows* a test, and that step *requires* one, with a share of the budget.
+
+**2. Don't keep a reply that was cut off**
+- **The fault:** a reply that hits the 16,384-token limit without a tool call stays in the conversation. When Qwen's reasoning loops, each one adds about 16,000 tokens of repeated text for it to copy.
+- **The change:** keep the cut-off reply's last few lines only, keep the reminder, and ask for the next reply with less reasoning. After a normal reply, the usual setting returns.
+- **Checked** with recorded replies, so it needs no Qwen runs.
+
+**How it's judged,** written before any run:
+- 30 runs with three agents: the three bugs of Stage 5's last comparison, 10 runs each, on a new release.
+- **Better** if at least 3 of the 10 pasted-picture runs pass. The same bug failed 18 runs of 18 before, so 3 of 10 would be unlikely by chance (p = 0.04, one-sided Fisher's exact test).
+- **No harm** if fractions and icon sets don't clearly drop from Stage 5's 10 of 10 and 9 of 10, judged on 95% intervals.
+- **Also reported:** how many runs wrote a test, how many of those tests failed before Qwen's change, and how many replies were cut off.
+- **If pasted pictures still fail,** the test runs show why. It stays as a hard case.
+
+- [ ] Plan approved by the maintainer.
+- [ ] Test-file changes kept out of the diff, saved for the reviewer, with tests.
+- [ ] Cut-off replies trimmed and reasoning lowered, with tests on recorded replies.
+- [ ] The 30 runs, judged by the rules above.
 
 ### 6A. Build the measuring tools
 
