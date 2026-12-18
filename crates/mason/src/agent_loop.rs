@@ -33,6 +33,10 @@ call `finish` with a summary of what you changed, what you checked, and what rem
 const LAST_REQUESTS: u64 = 5;
 /// A rough upper bound on tokens per byte of new text, for the context check.
 const BYTES_PER_TOKEN: u64 = 3;
+/// How much of a cut-off reply's reasoning, and of its text, stays in the
+/// conversation, in characters. A reply cut off while looping would
+/// otherwise add the whole loop for the model to copy.
+const KEPT_AFTER_CUT_OFF: usize = 2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -218,6 +222,7 @@ pub fn run(
         sent: 0,
         last_usage: None,
         model_time: ModelTime::default(),
+        lower_effort: false,
     };
     let (stop, answer) = run.go()?;
     Ok(End {
@@ -306,6 +311,8 @@ struct Run<'a> {
     sent: usize,
     last_usage: Option<inference::Usage>,
     model_time: ModelTime,
+    /// Ask for less reasoning in the next request, after a cut-off reply.
+    lower_effort: bool,
 }
 
 type Stop = (StopReason, Option<String>);
@@ -418,10 +425,22 @@ impl Run<'_> {
             )?;
             let cut_off = reply.finish_reason.as_deref() == Some("length");
             let calls = reply.tool_calls.clone();
+            let wasted = cut_off && calls.is_empty();
+            self.lower_effort = wasted;
+            // The whole reply is in the log; the conversation keeps only the
+            // end of a wasted one.
+            let (reasoning, content) = if wasted {
+                (
+                    tail(&reply.reasoning, KEPT_AFTER_CUT_OFF),
+                    tail(&reply.content, KEPT_AFTER_CUT_OFF),
+                )
+            } else {
+                (reply.reasoning, reply.content)
+            };
             self.messages.push(Message {
-                reasoning: reply.reasoning,
+                reasoning,
                 tool_calls: reply.tool_calls,
-                ..Message::new(Role::Assistant, reply.content)
+                ..Message::new(Role::Assistant, content)
             });
 
             if calls.is_empty() {
@@ -429,11 +448,14 @@ impl Run<'_> {
                     // Not drift: the reply ran out of room, possibly partway
                     // through a call the server then dropped.
                     let note = format!(
-                        "Your reply was cut off at the {}-token limit before it made a tool call. \
-                         Reason more briefly, then call a tool or `finish`.",
+                        "Your reply was cut off at the {}-token limit before it made a tool call, \
+                         so only its end was kept. Reason more briefly, then call a tool or `finish`.",
                         s.limits.reply_tokens
                     );
-                    self.event("cut_off_reminder", json!({"text": note}))?;
+                    self.event(
+                        "cut_off_reminder",
+                        json!({"text": note, "kept_chars": KEPT_AFTER_CUT_OFF}),
+                    )?;
                     self.messages.push(Message::new(Role::User, note));
                     continue;
                 }
@@ -557,19 +579,24 @@ impl Run<'_> {
         model: &str,
         tools: &Value,
     ) -> Result<Result<Reply, inference::Error>, String> {
+        let effort = if self.lower_effort {
+            lowered(self.settings.effort)
+        } else {
+            self.settings.effort
+        }
+        .to_owned();
         let new: Vec<&Message> = self.messages[self.sent..].iter().collect();
         self.event(
             "request",
             json!({
                 "model": model,
-                "effort": self.settings.effort,
+                "effort": effort,
                 "new_messages": new,
             }),
         )?;
         self.sent = self.messages.len();
         let messages = self.messages.clone();
         let sampling = self.sampling();
-        let effort = self.settings.effort.to_owned();
         let deadline = self.deadline;
         self.with_retries(|client| {
             client.chat(&Request {
@@ -669,6 +696,27 @@ impl Run<'_> {
     }
 }
 
+/// The last `max` characters of `text`, marked as cut when shortened.
+fn tail(text: &str, max: usize) -> String {
+    let count = text.chars().count();
+    if count <= max {
+        return text.to_owned();
+    }
+    let start = text
+        .char_indices()
+        .nth(count - max)
+        .map_or(text.len(), |(i, _)| i);
+    format!("[earlier part removed]\n{}", &text[start..])
+}
+
+/// The effort to ask for after a cut-off reply: high reasoning drops to low.
+fn lowered(effort: &str) -> &str {
+    match effort {
+        "high" | "xhigh" => "low",
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,6 +734,22 @@ mod tests {
             reply: 16_384,
             steps: 50,
         }
+    }
+
+    #[test]
+    fn tail_keeps_the_end_of_long_text_on_a_character_boundary() {
+        assert_eq!(tail("short", 10), "short");
+        assert_eq!(tail("0123456789", 10), "0123456789");
+        let kept = tail(&"é".repeat(30), 10);
+        assert_eq!(kept, format!("[earlier part removed]\n{}", "é".repeat(10)));
+    }
+
+    #[test]
+    fn only_high_reasoning_is_lowered() {
+        assert_eq!(lowered("xhigh"), "low");
+        assert_eq!(lowered("high"), "low");
+        assert_eq!(lowered("low"), "low");
+        assert_eq!(lowered("off"), "off");
     }
 
     #[test]
