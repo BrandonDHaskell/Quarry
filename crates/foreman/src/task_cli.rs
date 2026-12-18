@@ -28,6 +28,9 @@ task options:
     --stop-file FILE  when FILE appears, ask the agent to stop and report
     --max-minutes N   the agent's time limit, replacing the task's
     --without-symbol  don't give the agent the `symbol` tool, to compare
+    --tests-read-only keep the task's test files read-only. By default the
+                      agent may change them; its changes are left out of the
+                      judged diff and saved apart as RUN.tests.diff
   A run that uses the model refuses to start while graphical.target is
   active or an account other than the harness's own has lingering on.
     --url URL, --model ID, --effort LEVEL, --seed N   as for agent
@@ -243,6 +246,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
     let mut stop_file = None;
     let mut max_minutes: Option<u64> = None;
     let mut without_symbol = false;
+    let mut tests_read_only = false;
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
@@ -267,6 +271,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
                 run_id = Some(id);
             }
             "--without-symbol" => without_symbol = true,
+            "--tests-read-only" => tests_read_only = true,
             "--stop-file" => stop_file = Some(PathBuf::from(value()?)),
             "--max-minutes" => {
                 let text = value()?;
@@ -298,6 +303,7 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> Result<Option<Settings>,
     if without_symbol {
         task.symbol = None;
     }
+    task.tests_writable = !tests_read_only;
     let state = pit::cli::state_dir()?;
     let sandbox_limits = crate::sandbox_limits(&task.resources);
     Ok(Some(Settings {

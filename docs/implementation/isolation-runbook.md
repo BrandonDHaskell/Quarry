@@ -262,7 +262,7 @@ What each flag buys:
 - `--network=none`: no interface except loopback; nothing to exfiltrate through.
 - `--user 10001:10001`: agent code is a sub-UID, so even a container escape lands in an account that owns nothing (and that Step 8 still confines).
 - `:O` overlay volume: the static layer stays untouched; every write goes to the upper layer and is discarded at teardown after the harness saves the diff.
-- Read-only bind over the test directory: the agent cannot edit tests; attempts fail with `EROFS` and are logged from tool results.
+- Read-only bind over the test directory: the agent cannot edit tests; attempts fail with `EROFS` and are logged from tool results. Since Stage 6, coding runs leave the tests writable by default and keep the agent's changes to them out of the judged diff (see the build plan's overview); `--tests-read-only` and the checklist still use this bind.
 - `--read-only` plus `--cap-drop=ALL`: the image itself is immutable and the process holds no capabilities.
 - No secrets, no home directory, no SSH agent socket, no Podman or Docker socket is ever mounted.
 

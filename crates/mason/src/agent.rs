@@ -468,6 +468,47 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_off_reply_keeps_only_its_end_and_lowers_the_next_effort() {
+        let looping = "I'm going to make the tool call now.\n".repeat(200);
+        let cut = reply(
+            [
+                json!({"choices": [{"delta": {"reasoning": format!("{looping}LAST LINE")}}]}),
+                content(&"x".repeat(3000)),
+            ],
+            "length",
+        );
+        let look = reply(
+            [call(0, "search", &json!({"mode": "files", "pattern": "*"}))],
+            "tool_calls",
+        );
+        let s = setup(vec![cut, look, finish("ok")], 100_000);
+        let (outcome, events, _) = go(&s);
+        assert_eq!(outcome.stop, StopReason::Finished);
+        let requests = s.server.requests();
+        let effort = |n: usize| requests[n]["chat_template_kwargs"]["reasoning_effort"].clone();
+        // High, then low after the cut-off reply, then high again.
+        assert_eq!([effort(0), effort(1), effort(2)], ["high", "low", "high"]);
+        let kept = &requests[1]["messages"][2];
+        let reasoning = kept["reasoning"].as_str().unwrap();
+        assert!(
+            reasoning.starts_with("[earlier part removed]\n"),
+            "{reasoning}"
+        );
+        assert!(reasoning.ends_with("LAST LINE"));
+        assert!(reasoning.chars().count() < 2100, "{}", reasoning.len());
+        assert!(kept["content"].as_str().unwrap().chars().count() < 2100);
+        // The log keeps the whole reply.
+        let logged = events.iter().find(|e| e["event"] == "response").unwrap();
+        assert!(logged["reasoning"].as_str().unwrap().len() > looping.len());
+        let asked: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["event"] == "request")
+            .map(|e| &e["effort"])
+            .collect();
+        assert_eq!(asked, ["high", "low", "high"]);
+    }
+
+    #[test]
     fn a_stop_request_asks_for_a_summary_then_stops() {
         let look = || {
             reply(

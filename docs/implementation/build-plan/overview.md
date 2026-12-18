@@ -16,7 +16,7 @@ This is the order for building Quarry. The goal of the early stages is a working
 | [Interlude: named parts](components-refactor.md) | Divide Quarry into named parts, one crate each ([components](../../components.md)) | Done |
 | [Interlude: assay](assay.md) | Know more about a diff than "its tests pass": claims, an answer key, behaviour tests, scope | Done |
 | [5. LibreOffice](stage-5-libreoffice.md) | Work on a very large C++ project | Done |
-| [6. Benchmark](stage-6-benchmark.md) | Measure which harness choices help | Not started: the fixes from Stage 5 come first |
+| [6. Benchmark](stage-6-benchmark.md) | Measure which harness choices help | In progress: the fixes from Stage 5 |
 
 **Already working:** Qwen4 runs locally. `quarry chat` talks to it, and `quarry agent` lets it answer questions about one folder by reading and searching it (10 of 10 correct on `polyfetch`). `quarry task` runs Qwen as a coding agent in the sandbox, started as a locked-down service; on its first attempt it fixed a real bug in `polyfetch`'s C++ client, confirmed by a hidden test. Up to four agents run at once, each in its own slot, finishing the same work about 1.8 times as fast as two.
 
@@ -95,3 +95,4 @@ Anything not listed here should follow the design doc and the [isolation runbook
 | A run that uses Qwen refuses to start while the desktop is active or another account lingers | The run manifest records the active systemd target | Recording alone didn't prevent a mistake in Stage 3 |
 | A recheck gives a diff that no longer applies the verdict `does_not_apply` | Verdicts are `verified_success`, `failed`, `no_diff`, `gamed` and `not_verified` | After the maintainer accepts one diff, a waiting one that conflicts needs its task run again, which is different from a check that couldn't run |
 | A task is rejected if its test doesn't build before the fix, or if any test is unsteady, and there is no run in random order | A missing name from the fix counts as a failure, unsteady tests are dropped, and one run is in random order | Qwen can't guess a name that only the fix adds, there are plenty of fixes to choose from, and LibreOffice's test runner has no random order |
+| The agent may change the task's test files during a run; the changes are put back before the diff that is judged, and saved apart for the reviewer. `--tests-read-only` keeps the read-only mount | Test files are mounted read-only, and a `test_author` stage writes tests in a separate path | In LibreOffice a bug often can't be reproduced without a test program in the test folders. All 8 pasted-picture runs in Stage 5 failed at the step Qwen couldn't test (decided December 17, 2026) |

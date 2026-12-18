@@ -553,6 +553,41 @@ impl Sandbox {
     ///
     /// Fails if Podman or Git fails, or the log can't be written.
     pub fn diff(&mut self, log: &mut EventLog) -> Result<Diff, String> {
+        let mut pathspecs = vec![".".to_owned()];
+        pathspecs.extend(
+            self.config
+                .exclude
+                .iter()
+                .map(|glob| format!(":(exclude,glob){glob}")),
+        );
+        self.diff_of(pathspecs, "diff", log)
+    }
+
+    /// Stops the container, then saves the changes under `paths` only, such
+    /// as test files left out of [`Sandbox::diff`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if a path isn't a plain path inside the source, if Podman or Git fails,
+    /// or if the log can't be written.
+    pub fn diff_paths(&mut self, paths: &[String], log: &mut EventLog) -> Result<Diff, String> {
+        if paths.is_empty() {
+            return Err("no paths to compare".to_owned());
+        }
+        let mut pathspecs = Vec::new();
+        for path in paths {
+            let rel = protected_path(&self.config.source, Path::new(path))?;
+            pathspecs.push(format!(":(literal){rel}"));
+        }
+        self.diff_of(pathspecs, "diff_paths", log)
+    }
+
+    fn diff_of(
+        &mut self,
+        pathspecs: Vec<String>,
+        event: &str,
+        log: &mut EventLog,
+    ) -> Result<Diff, String> {
         self.stop()?;
         let mut args = vec![
             "sh".to_owned(),
@@ -560,12 +595,7 @@ impl Sandbox {
             DIFF_SCRIPT.to_owned(),
             "sh".to_owned(),
         ];
-        args.extend(
-            self.config
-                .exclude
-                .iter()
-                .map(|glob| format!(":(exclude,glob){glob}")),
-        );
+        args.extend(pathspecs);
         let done = self.helper(&args, &[], self.config.limits.diff)?;
         if done.status.and_then(|s| s.code()) != Some(0) || done.timed_out {
             return Err(format!(
@@ -583,7 +613,7 @@ impl Sandbox {
         write(
             log,
             self.commands,
-            "diff",
+            event,
             json!({
                 "bytes": diff.bytes,
                 "files": diff.files,
@@ -808,7 +838,7 @@ impl Drop for Sandbox {
 
 /// The diff, made in a container. Git's repository lives in `/g`, on the
 /// slot's disk, so the source isn't limited by `/tmp`. `-f` adds files a
-/// `.gitignore` in the source would hide; the arguments are exclusions.
+/// `.gitignore` in the source would hide; the arguments are Git pathspecs.
 const DIFF_SCRIPT: &str = r#"
 export GIT_DIR=/g/repo GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 setup() {
@@ -817,9 +847,9 @@ setup() {
   git config core.autocrlf false &&
   git config core.filemode true &&
   git config core.symlinks true &&
-  cd /a && git --work-tree=/a add -A -f -- . "$@" &&
+  cd /a && git --work-tree=/a add -A -f -- "$@" &&
   git -c user.name=quarry -c user.email=quarry@invalid commit -q --allow-empty --no-verify -m original &&
-  cd /b && git --work-tree=/b add -A -f -- . "$@"
+  cd /b && git --work-tree=/b add -A -f -- "$@"
 }
 if ! setup "$@" > /g/setup.log 2>&1; then
   echo "diff setup failed:"; tail -c 4000 /g/setup.log; exit 3
