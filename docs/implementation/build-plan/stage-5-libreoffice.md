@@ -2,7 +2,7 @@
 
 **Goal:** Qwen completes one small LibreOffice fix.
 
-**Status:** In progress. Plan approved by the maintainer on December 14, 2026
+**Status:** Done, December 17, 2026. Plan approved by the maintainer on December 14, 2026
 
 **Needs:** Stage 4 finished, and the LibreOffice clone.
 
@@ -79,7 +79,7 @@ Work in this order.
 - [x] Run the same three bugs again, and compare.
 
 **6. Run agents in parallel**
-- [ ] Work out how many LibreOffice agents fit in memory, and test that number.
+- [x] Work out how many LibreOffice agents fit in memory, and test that number (see [How many agents at once?](#how-many-agents-at-once)).
 
 ## How it will work
 
@@ -219,6 +219,26 @@ Written on December 16, 2026, before any run with more than one LibreOffice agen
 - **Passes are a check for harm only.** Twelve runs are too few to compare. A clear drop on the two bugs Qwen usually fixes is looked into before deciding.
 
 **Weak spot:** runs have taken from 3 to 45 minutes, so one slow run can skew the time. If the result is near 20%, that is said, and no winner is picked from it.
+
+**Result, December 17, 2026,** release `stage5-parallel-1`, batches `par2` and `par3`: **three agents, at 12 GB each.** The maintainer agreed.
+
+| | Two agents | Three agents |
+|---|---|---|
+| Time for the 12 runs | 66 min | 44 min, 34% less |
+| Lowest free memory | 45.6 GiB | 44.6 GiB |
+| Stopped for memory or disk | 0 | 0 |
+| Conversations pushed out of the model server's cache | 0 (cache at most 38%) | 0 (cache at most 32%) |
+| Ended with `finish` | 11 of 12 | 12 of 12 |
+| Passed: fractions, icon sets, pasted pictures | 4/4, 3/4, 0/4 | 4/4, 4/4, 0/4 |
+
+- **Safe:** the checklist passed, and the three known answers, replayed at once, came out right. Every other rule held. The queue reads free memory every 2 seconds, and it never fell more than about 3 GiB below what is free with Qwen loaded.
+- **Worth it, with a caveat:** one two-agent run spent 25 minutes and its whole budget without a change. Had it taken a typical 7 minutes, three agents would have saved about 20%, at the rule's line. Each run took about 5% longer with three agents sharing Qwen, so the real saving is likely 25 to 30%.
+- **No sign of harm:** pasted pictures also failed all 10 runs of the last comparison.
+- **Why the runs failed:**
+  - **Pasted pictures:** all 8 runs changed the same two files as the developers' fix, and Undo then worked, but Redo didn't bring the picture back. The developers' fix also turns undo off while the picture is named, because naming it records a separate undo step. Qwen didn't test Redo: the only way to reproduce this is a test in `sc/qa`, and test files are read-only. Two runs started one there and removed it, and one failed to build one in `/tmp`.
+  - **The icon-set run:** Qwen's reasoning looped ("I'm going to make the tool calls now") until 8 replies were cut off at 16,384 tokens. Each was kept in the conversation, which filled up.
+  - Both are fixed at the start of [Stage 6](stage-6-benchmark.md#before-6a-fixes-from-stage-5).
+- **Stage 6's measured trials still run one at a time.** Three agents is for work like this stage's comparisons.
 
 ## Limits
 
