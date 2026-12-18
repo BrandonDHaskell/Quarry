@@ -2,7 +2,7 @@
 
 **Goal:** run a fair, repeatable experiment that shows which harness choices help Qwen.
 
-**Status:** Not started. The fixes from Stage 5 come first; their plan awaits the maintainer's approval.
+**Status:** In progress: the fixes from Stage 5, plan approved December 17, 2026.
 
 **Needs:** Stage 5 finished.
 
@@ -62,10 +62,18 @@ Two harness faults found in Stage 5's last runs (see [its result](stage-5-libreo
 - **Also reported:** how many runs wrote a test, how many of those tests failed before Qwen's change, and how many replies were cut off.
 - **If pasted pictures still fail,** the test runs show why. It stays as a hard case.
 
-- [ ] Plan approved by the maintainer.
-- [ ] Test-file changes kept out of the diff, saved for the reviewer, with tests.
-- [ ] Cut-off replies trimmed and reasoning lowered, with tests on recorded replies.
+- [x] Plan approved by the maintainer (PR #54, December 17, 2026).
+- [x] Test-file changes kept out of the diff, saved for the reviewer, with tests.
+- [x] Cut-off replies trimmed and reasoning lowered, with tests on recorded replies.
 - [ ] The 30 runs, judged by the rules above.
+
+**How the fixes were built, December 17, 2026:**
+- The agent's container leaves the protected paths writable and lists them as left out of the diff. A second diff of those paths only is saved as `RUN.tests.diff`, beside the run's diff and exported with it. The report gives `tests_writable`, `tests_diff`, `tests_diff_files` and any `tests_diff_error`. Failing to save the test changes is reported, and doesn't stop the run.
+- The final check is unchanged: it starts from the task's own settings and the original test files.
+- `edit_file` doesn't scan a test file it may change, since that change is never judged. A change to anything else, such as the top-level build file, is still scanned.
+- A run that changes only test files has no change: it gives up, with `no_diff`.
+- A cut-off reply with no tool call keeps its last 2,000 characters of reasoning and of text in the conversation; the log keeps it whole. The next request asks for `low` reasoning instead of `high` or `xhigh`, and the request after a normal reply goes back.
+- Checked by container tests on the small CMake project: a weakened visible test, a new test file and a changed test build file are left out of the judged diff and saved apart, the fix passes, and nothing is flagged. Unregistering the tests from outside the test folder is still `gamed`, and the read-only mode still refuses writes.
 
 ### 6A. Build the measuring tools
 
